@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod cmd;
 pub mod error;
+pub mod frames;
 pub mod probe;
 pub mod shots;
 pub mod transcribe;
