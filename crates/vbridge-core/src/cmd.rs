@@ -6,6 +6,14 @@ use std::process::{Command, Stdio};
 
 use crate::{Error, Result};
 
+/// Argumen masukan untuk ffmpeg/ffprobe: diawali `file:` supaya nama file yang
+/// mengandung titik dua (misalnya `klip:1.mp4`) tidak dibaca sebagai protokol.
+pub fn input(path: &std::path::Path) -> std::ffi::OsString {
+    let mut s = std::ffi::OsString::from("file:");
+    s.push(path.as_os_str());
+    s
+}
+
 /// Batas panjang stderr yang disimpan di pesan error (bagian akhir).
 const STDERR_TAIL: usize = 4096;
 

@@ -13,6 +13,12 @@ use crate::timeline::{
 use crate::transcribe::{Transcriber, TranscriptSegment};
 use crate::{Error, Result};
 
+/// Jarak aman sebelum akhir jalur video untuk frame terakhir.
+const LAST_FRAME_MARGIN_S: f64 = 0.05;
+
+/// Segmen lebih pendek dari ini tidak diizinkan (satu proses ffmpeg per segmen).
+pub const MIN_SEGMENT_S: f64 = 1.0;
+
 /// Nama file frame buatan bridge: enam digit + .jpg.
 fn is_our_frame(name: &str) -> bool {
     name.len() == 10 && name.ends_with(".jpg") && name[..6].bytes().all(|b| b.is_ascii_digit())
@@ -68,7 +74,19 @@ pub fn analyze(
             "sisi panjang frame minimal 2 px".into(),
         ));
     }
+    if !(opts.max_segment_s.is_finite() && opts.max_segment_s >= MIN_SEGMENT_S) {
+        return Err(Error::InvalidOption(format!(
+            "panjang segmen maksimal harus angka minimal {MIN_SEGMENT_S} detik, bukan {}",
+            opts.max_segment_s
+        )));
+    }
     let info = probe(input)?;
+    // Timeline lama dibuang dulu, supaya run yang gagal tidak meninggalkan
+    // timeline.json lama yang berpasangan dengan frame baru.
+    match std::fs::remove_file(out_dir.join("timeline.json")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
     let file_name = input
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -156,7 +174,7 @@ fn visual_path(
     info: &MediaInfo,
     opts: &AnalyzeOptions,
 ) -> Result<(Vec<crate::timeline::Window>, Vec<FrameRef>)> {
-    let cuts = detect_cuts(input, opts.scene_threshold)?;
+    let cuts = detect_cuts(input, info.video_stream, opts.scene_threshold)?;
     let shots = shots_from_cuts(&cuts, info.duration_s);
     let windows = split_shots(&shots, opts.max_segment_s);
 
@@ -172,16 +190,24 @@ fn visual_path(
     let (w, h) = info.display_dims();
     let dims = target_dims(w, h, opts.long_side);
     let mut frames = Vec::with_capacity(windows.len());
+    // Frame hanya ada selama jalur video; bila audio lebih panjang, segmen
+    // sesudahnya memakai frame terakhir video.
+    let last_frame_s = (info.video_end_s - LAST_FRAME_MARGIN_S).max(0.0);
     for (i, win) in windows.iter().enumerate() {
-        let t_s = round3((win.start_s + win.end_s) / 2.0);
+        let mid = round3((win.start_s + win.end_s) / 2.0);
+        let (t_s, reason) = if mid <= last_frame_s {
+            (mid, "tengah_segmen")
+        } else {
+            (round3(last_frame_s), "akhir_video")
+        };
         let rel = format!("frames/{i:06}.jpg");
-        extract_frame(input, t_s, dims, &out_dir.join(&rel))?;
+        extract_frame(input, info.video_stream, t_s, dims, &out_dir.join(&rel))?;
         frames.push(FrameRef {
             t_s,
             path: rel,
             w: dims.0,
             h: dims.1,
-            reason: "tengah_segmen".to_string(),
+            reason: reason.to_string(),
         });
     }
     Ok((windows, frames))

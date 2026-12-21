@@ -90,6 +90,30 @@ fn recipe(name: &str) -> Vec<&'static str> {
             "-c:a",
             "aac",
         ],
+        // Video hanya 2 s, audio 6 s (misalnya podcast dengan gambar diam singkat).
+        "short_video.mp4" => vec![
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=160x120:rate=25:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=6",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:a",
+            "aac",
+        ],
+        // Piksel tidak persegi: 720x576 tampil sebagai 16:9.
+        "anamorphic.mp4" => vec![
+            "-f",
+            "lavfi",
+            "-i",
+            "smptebars=size=720x576:rate=25:duration=2,setsar=64/45",
+        ],
         // Satu adegan panjang 65 s, kecil supaya cepat.
         "long_shot.mp4" => vec![
             "-f",
@@ -173,6 +197,23 @@ pub fn fixture(name: &str) -> PathBuf {
                 "mp2",
                 "-f",
                 "mpegts",
+                tmp_s,
+            ]);
+        }
+        // Turunan: WebM gaya rekaman langsung, tanpa durasi tercatat.
+        "live.webm" => {
+            let src = fixture_unlocked("no_audio.mp4");
+            ffmpeg(&[
+                "-i",
+                src.to_str().unwrap(),
+                "-c:v",
+                "libvpx",
+                "-b:v",
+                "200k",
+                "-f",
+                "webm",
+                "-live",
+                "1",
                 tmp_s,
             ]);
         }

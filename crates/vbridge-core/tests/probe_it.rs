@@ -56,3 +56,41 @@ fn non_media_file_reports_ffprobe_error() {
     let err = probe(&p).unwrap_err();
     assert!(matches!(err, Error::CommandFailed { .. }), "{err:?}");
 }
+
+#[test]
+fn probes_live_webm_without_recorded_duration() {
+    let m = probe(&fixture("live.webm")).unwrap();
+    assert!((m.duration_s - 3.0).abs() < 0.1, "durasi {}", m.duration_s);
+    assert!(
+        (m.video_end_s - 3.0).abs() < 0.1,
+        "akhir video {}",
+        m.video_end_s
+    );
+}
+
+#[test]
+fn probes_short_video_with_long_audio() {
+    let m = probe(&fixture("short_video.mp4")).unwrap();
+    assert!((m.duration_s - 6.0).abs() < 0.1, "durasi {}", m.duration_s);
+    assert!(
+        (m.video_end_s - 2.0).abs() < 0.1,
+        "akhir video {}",
+        m.video_end_s
+    );
+}
+
+#[test]
+fn probes_anamorphic_display_size() {
+    let m = probe(&fixture("anamorphic.mp4")).unwrap();
+    assert_eq!((m.width, m.height), (720, 576));
+    assert_eq!(m.display_dims(), (1024, 576));
+}
+
+#[test]
+fn file_name_with_colon_is_read_as_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("klip:1.mp4");
+    std::fs::copy(fixture("no_audio.mp4"), &p).unwrap();
+    let m = probe(&p).unwrap();
+    assert_eq!(m.audio_tracks, 0);
+}

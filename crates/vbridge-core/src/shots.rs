@@ -67,8 +67,9 @@ pub fn shots_from_cuts(cuts: &[f64], duration_s: f64) -> Vec<Shot> {
         .collect()
 }
 
-/// Jalankan `scdet` pada proxy kecil dan kembalikan waktu potongan (detik dari awal file).
-pub fn detect_cuts(path: &Path, threshold: f64) -> Result<Vec<f64>> {
+/// Jalankan `scdet` pada proxy kecil dari stream video `stream` (indeks ffprobe)
+/// dan kembalikan waktu potongan (detik dari awal file).
+pub fn detect_cuts(path: &Path, stream: usize, threshold: f64) -> Result<Vec<f64>> {
     if !(0.0..=100.0).contains(&threshold) {
         return Err(Error::InvalidOption(format!(
             "ambang scdet harus 0 sampai 100, bukan {threshold}"
@@ -80,6 +81,8 @@ pub fn detect_cuts(path: &Path, threshold: f64) -> Result<Vec<f64>> {
     // Proxy lebar 160 px cukup untuk skor scdet dan jauh lebih cepat.
     // Cap waktu di filtergraph sudah dikurangi start_time file, jadi mulai dari 0.
     let filter = format!("scale=160:-2,scdet=threshold={threshold},metadata=mode=print:file=-");
+    let input = crate::cmd::input(path);
+    let map = format!("0:{stream}");
     let a = |s: &'static str| -> &OsStr { s.as_ref() };
     let out = run(
         "ffmpeg",
@@ -89,9 +92,9 @@ pub fn detect_cuts(path: &Path, threshold: f64) -> Result<Vec<f64>> {
             a("-loglevel"),
             a("error"),
             a("-i"),
-            path.as_os_str(),
+            &input,
             a("-map"),
-            a("0:v:0"),
+            map.as_ref(),
             a("-an"),
             a("-vf"),
             filter.as_ref(),

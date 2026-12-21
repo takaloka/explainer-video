@@ -18,7 +18,7 @@ fn is_red(px: [u8; 3]) -> bool {
 fn frame_in_middle_scene_is_red() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("f.jpg");
-    extract_frame(&fixture("three_scenes.mp4"), 3.0, (160, 120), &out).unwrap();
+    extract_frame(&fixture("three_scenes.mp4"), 0, 3.0, (160, 120), &out).unwrap();
     let (w, h, px) = centre_rgb(&out);
     assert_eq!((w, h), (160, 120));
     assert!(is_red(px), "{px:?}");
@@ -28,7 +28,7 @@ fn frame_in_middle_scene_is_red() {
 fn transport_stream_frame_uses_file_relative_time() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("f.jpg");
-    extract_frame(&fixture("offset.ts"), 3.0, (160, 120), &out).unwrap();
+    extract_frame(&fixture("offset.ts"), 0, 3.0, (160, 120), &out).unwrap();
     let (_, _, px) = centre_rgb(&out);
     assert!(is_red(px), "{px:?}");
 }
@@ -52,7 +52,7 @@ fn rotated_video_frame_comes_out_upright() {
     // palang itu harus jadi mendatar, jadi kolom tengah melintasi banyak warna.
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("f.jpg");
-    extract_frame(&fixture("rotated.mp4"), 5.0, (240, 320), &out).unwrap();
+    extract_frame(&fixture("rotated.mp4"), 0, 5.0, (240, 320), &out).unwrap();
     let img = image::open(&out).unwrap().to_rgb8();
     assert_eq!(img.dimensions(), (240, 320));
     let (w, h) = img.dimensions();
@@ -68,7 +68,7 @@ fn rotated_video_frame_comes_out_upright() {
 fn frame_near_the_end_still_extracts() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("f.jpg");
-    extract_frame(&fixture("three_scenes.mp4"), 5.97, (160, 120), &out).unwrap();
+    extract_frame(&fixture("three_scenes.mp4"), 0, 5.97, (160, 120), &out).unwrap();
     assert!(out.exists());
 }
 
@@ -76,7 +76,7 @@ fn frame_near_the_end_still_extracts() {
 fn time_past_the_end_is_an_error_not_an_empty_file() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("f.jpg");
-    let err = extract_frame(&fixture("three_scenes.mp4"), 60.0, (160, 120), &out);
+    let err = extract_frame(&fixture("three_scenes.mp4"), 0, 60.0, (160, 120), &out);
     assert!(err.is_err());
     assert!(!out.exists());
 }
@@ -85,6 +85,16 @@ fn time_past_the_end_is_an_error_not_an_empty_file() {
 fn output_folder_is_created() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("frames").join("000000.jpg");
-    extract_frame(&fixture("three_scenes.mp4"), 1.0, (160, 120), &out).unwrap();
+    extract_frame(&fixture("three_scenes.mp4"), 0, 1.0, (160, 120), &out).unwrap();
     assert!(out.exists());
+}
+
+#[test]
+fn anamorphic_frame_is_stretched_to_display_size() {
+    // smptebars 720x576 dengan SAR 64:45: tampil 1024x576.
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("f.jpg");
+    extract_frame(&fixture("anamorphic.mp4"), 0, 1.0, (1024, 576), &out).unwrap();
+    let (w, h, _) = centre_rgb(&out);
+    assert_eq!((w, h), (1024, 576));
 }

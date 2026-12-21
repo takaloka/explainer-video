@@ -20,6 +20,7 @@ pub fn extract_pcm16k(path: &Path) -> Result<Option<Vec<f32>>> {
     if !path.exists() {
         return Err(Error::NotFound(path.to_path_buf()));
     }
+    let input = crate::cmd::input(path);
     let a = |s: &'static str| -> &OsStr { s.as_ref() };
     let streams = run(
         "ffprobe",
@@ -32,8 +33,7 @@ pub fn extract_pcm16k(path: &Path) -> Result<Option<Vec<f32>>> {
             a("stream=index"),
             a("-of"),
             a("csv=p=0"),
-            a("--"),
-            path.as_os_str(),
+            &input,
         ],
     )?;
     if String::from_utf8_lossy(&streams).trim().is_empty() {
@@ -48,7 +48,7 @@ pub fn extract_pcm16k(path: &Path) -> Result<Option<Vec<f32>>> {
             a("-loglevel"),
             a("error"),
             a("-i"),
-            path.as_os_str(),
+            &input,
             a("-map"),
             a("0:a:0"),
             a("-vn"),

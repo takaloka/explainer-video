@@ -21,8 +21,15 @@ pub fn target_dims(w: u32, h: u32, long_side: u32) -> (u32, u32) {
     (even(w), even(h))
 }
 
-/// Ambil satu frame di detik `t_s` (dari awal file) ke JPEG `out`, berukuran `dims`.
-pub fn extract_frame(path: &Path, t_s: f64, dims: (u32, u32), out: &Path) -> Result<()> {
+/// Ambil satu frame stream video `stream` (indeks ffprobe) di detik `t_s`
+/// (dari awal file) ke JPEG `out`, berukuran `dims`.
+pub fn extract_frame(
+    path: &Path,
+    stream: usize,
+    t_s: f64,
+    dims: (u32, u32),
+    out: &Path,
+) -> Result<()> {
     if !path.exists() {
         return Err(Error::NotFound(path.to_path_buf()));
     }
@@ -41,7 +48,7 @@ pub fn extract_frame(path: &Path, t_s: f64, dims: (u32, u32), out: &Path) -> Res
         if at < 0.0 {
             break;
         }
-        grab(path, at, dims, out)?;
+        grab(path, stream, at, dims, out)?;
         if std::fs::metadata(out).is_ok_and(|m| m.len() > 0) {
             return Ok(());
         }
@@ -53,11 +60,14 @@ pub fn extract_frame(path: &Path, t_s: f64, dims: (u32, u32), out: &Path) -> Res
     )))
 }
 
-fn grab(path: &Path, t_s: f64, dims: (u32, u32), out: &Path) -> Result<()> {
+fn grab(path: &Path, stream: usize, t_s: f64, dims: (u32, u32), out: &Path) -> Result<()> {
     // -ss sebelum -i: seek cepat, relatif terhadap awal file; FFmpeg memutar
     // frame sesuai metadata rotasi sebelum filter scale.
     let t = format!("{t_s:.3}");
-    let scale = format!("scale={}:{}", dims.0, dims.1);
+    // setsar=1: piksel keluaran persegi; ukuran tampilan sudah dihitung dari SAR.
+    let scale = format!("scale={}:{},setsar=1", dims.0, dims.1);
+    let input = crate::cmd::input(path);
+    let map = format!("0:{stream}");
     let a = |s: &'static str| -> &OsStr { s.as_ref() };
     run(
         "ffmpeg",
@@ -69,9 +79,9 @@ fn grab(path: &Path, t_s: f64, dims: (u32, u32), out: &Path) -> Result<()> {
             a("-ss"),
             t.as_ref(),
             a("-i"),
-            path.as_os_str(),
+            &input,
             a("-map"),
-            a("0:v:0"),
+            map.as_ref(),
             a("-frames:v"),
             a("1"),
             a("-vf"),

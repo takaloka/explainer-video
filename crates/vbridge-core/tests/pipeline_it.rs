@@ -188,3 +188,122 @@ fn missing_input_fails_before_writing_anything() {
     assert!(matches!(err, vbridge_core::Error::NotFound(_)));
     assert!(!out.path().join("timeline.json").exists());
 }
+
+#[test]
+fn audio_longer_than_video_keeps_full_timeline_and_uses_last_frame() {
+    let out = tempfile::tempdir().unwrap();
+    let a = analyze(
+        &fixture("short_video.mp4"),
+        out.path(),
+        &AnalyzeOptions::default(),
+        None,
+    )
+    .unwrap();
+    let segs = &a.timeline.segments;
+    assert!((segs.last().unwrap().end_s - 6.0).abs() < 0.1, "{segs:?}");
+    for s in segs {
+        let f = &s.frames[0];
+        assert!(out.path().join(&f.path).is_file());
+        assert!(f.t_s <= 2.0, "{f:?}");
+    }
+    assert!(
+        segs.iter().any(|s| s.frames[0].reason == "akhir_video"),
+        "{segs:?}"
+    );
+}
+
+#[test]
+fn live_webm_without_duration_is_analysed() {
+    let out = tempfile::tempdir().unwrap();
+    let a = analyze(
+        &fixture("live.webm"),
+        out.path(),
+        &AnalyzeOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(a.timeline.segments.len(), 1);
+    assert!((a.timeline.media.duration_s - 3.0).abs() < 0.1);
+}
+
+#[test]
+fn anamorphic_video_reports_display_size() {
+    let out = tempfile::tempdir().unwrap();
+    let a = analyze(
+        &fixture("anamorphic.mp4"),
+        out.path(),
+        &AnalyzeOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        (a.timeline.media.width, a.timeline.media.height),
+        (1024, 576)
+    );
+    let f = &a.timeline.segments[0].frames[0];
+    assert_eq!((f.w, f.h), (768, 432));
+}
+
+#[test]
+fn transport_stream_and_late_audio_line_up_in_the_timeline() {
+    let out = tempfile::tempdir().unwrap();
+    let a = analyze(
+        &fixture("offset.ts"),
+        out.path(),
+        &AnalyzeOptions::default(),
+        None,
+    )
+    .unwrap();
+    let segs = &a.timeline.segments;
+    assert_eq!(segs.len(), 3);
+    assert!((segs[1].start_s - 2.0).abs() <= 0.1 && (segs[1].end_s - 4.0).abs() <= 0.1);
+}
+
+/// Transcriber yang selalu gagal.
+struct Broken;
+
+impl Transcriber for Broken {
+    fn transcribe(&self, _pcm: &[f32]) -> Result<Vec<TranscriptSegment>> {
+        Err(vbridge_core::Error::Transcription("rusak".into()))
+    }
+}
+
+#[test]
+fn failed_rerun_removes_old_timeline() {
+    let out = tempfile::tempdir().unwrap();
+    analyze(
+        &fixture("three_scenes.mp4"),
+        out.path(),
+        &AnalyzeOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert!(out.path().join("timeline.json").exists());
+    let err = analyze(
+        &fixture("three_scenes.mp4"),
+        out.path(),
+        &AnalyzeOptions::default(),
+        Some(&Broken),
+    );
+    assert!(err.is_err());
+    assert!(
+        !out.path().join("timeline.json").exists(),
+        "timeline lama tertinggal"
+    );
+}
+
+#[test]
+fn invalid_segment_length_is_rejected() {
+    let out = tempfile::tempdir().unwrap();
+    for bad in [0.0, 0.5, f64::NAN, f64::INFINITY] {
+        let opts = AnalyzeOptions {
+            max_segment_s: bad,
+            ..AnalyzeOptions::default()
+        };
+        let err = analyze(&fixture("no_audio.mp4"), out.path(), &opts, None).unwrap_err();
+        assert!(
+            matches!(err, vbridge_core::Error::InvalidOption(_)),
+            "{bad}: {err:?}"
+        );
+    }
+}
