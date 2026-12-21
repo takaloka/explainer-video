@@ -20,6 +20,22 @@ pub trait Transcriber: Send + Sync {
     fn transcribe(&self, pcm16k: &[f32]) -> Result<Vec<TranscriptSegment>>;
 }
 
+/// Ubah satu segmen Whisper (cap waktu centidetik) menjadi [`TranscriptSegment`].
+/// Teks kosong atau hanya spasi dibuang.
+pub fn segment_from_centis(t0: i64, t1: i64, text: &str) -> Option<TranscriptSegment> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let start_s = t0 as f64 / 100.0;
+    Some(TranscriptSegment {
+        start_s,
+        end_s: (t1 as f64 / 100.0).max(start_s),
+        speaker: None,
+        text: text.to_string(),
+    })
+}
+
 /// Transkripsi hanya bila audio tidak hening, supaya Whisper tidak mengarang teks.
 pub fn transcribe_if_audible(
     pcm16k: &[f32],
@@ -64,6 +80,25 @@ mod tests {
         let out = transcribe_if_audible(&[0.3; 16_000], &t).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(t.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn centiseconds_become_seconds_and_text_is_trimmed() {
+        let s = segment_from_centis(9650, 10320, "  Bojonegoro itu kota sungai. ").unwrap();
+        assert_eq!((s.start_s, s.end_s), (96.5, 103.2));
+        assert_eq!(s.text, "Bojonegoro itu kota sungai.");
+        assert_eq!(s.speaker, None);
+    }
+
+    #[test]
+    fn blank_segments_are_dropped() {
+        assert!(segment_from_centis(0, 100, "   ").is_none());
+    }
+
+    #[test]
+    fn end_before_start_is_clamped() {
+        let s = segment_from_centis(500, 400, "x").unwrap();
+        assert_eq!((s.start_s, s.end_s), (5.0, 5.0));
     }
 
     #[test]

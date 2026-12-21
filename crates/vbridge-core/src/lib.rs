@@ -5,5 +5,7 @@ pub mod cmd;
 pub mod error;
 pub mod probe;
 pub mod transcribe;
+#[cfg(feature = "whisper")]
+pub mod whisper;
 
 pub use error::{Error, Result};
