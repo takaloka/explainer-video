@@ -17,6 +17,8 @@ pub enum Error {
     Parse(String),
     #[error("JSON: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("opsi tidak valid: {0}")]
+    InvalidOption(String),
     #[error("transkripsi gagal: {0}")]
     Transcription(String),
     #[error("tidak ada jalur video di {0}")]

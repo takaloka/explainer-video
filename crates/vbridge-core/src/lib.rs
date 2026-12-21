@@ -4,6 +4,7 @@ pub mod audio;
 pub mod cmd;
 pub mod error;
 pub mod probe;
+pub mod shots;
 pub mod transcribe;
 #[cfg(feature = "whisper")]
 pub mod whisper;
