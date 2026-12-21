@@ -106,7 +106,8 @@ pub fn split_shots(shots: &[Shot], max_len: f64) -> Vec<Window> {
     let mut out = Vec::new();
     for shot in shots {
         let len = shot.end_s - shot.start_s;
-        let n = (len / max_len).ceil().max(1.0) as u32;
+        // Toleransi kecil: 32,02 - 2,02 di f64 sedikit di atas 30 dan tidak boleh dipecah.
+        let n = (len / max_len - 1e-9).ceil().max(1.0) as u32;
         let step = len / n as f64;
         for i in 0..n {
             let start_s = shot.start_s + step * i as f64;
@@ -217,6 +218,13 @@ mod tests {
             assert!((x.end_s - x.start_s - 65.0 / 3.0).abs() < 1e-9);
         }
         assert_eq!(w[0].end_s, w[1].start_s);
+    }
+
+    #[test]
+    fn shot_of_exactly_30_seconds_after_float_subtraction_stays_whole() {
+        // 32.02 - 2.02 = 30.000000000000004 dalam f64.
+        let w = split_shots(&[shot(0, 2.02, 32.02)], 30.0);
+        assert_eq!(w.len(), 1, "{w:?}");
     }
 
     #[test]

@@ -102,6 +102,10 @@ fn run(cli: Cli) -> Result<()> {
             scene_threshold,
             max_segment,
         } => {
+            // Cek video dulu, supaya model Whisper yang besar tidak dimuat percuma.
+            if !video.is_file() {
+                bail!("file video tidak ditemukan: {}", video.display());
+            }
             let transcriber = load_transcriber(whisper_model.as_ref(), language.as_deref())?;
             let opts = AnalyzeOptions {
                 long_side,

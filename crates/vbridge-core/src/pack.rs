@@ -53,22 +53,22 @@ pub fn select_evenly(n: usize, k: usize) -> Vec<usize> {
     }
 }
 
-fn media_type(rel: &str) -> Result<&'static str> {
-    let ext = Path::new(rel)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
-        Some("jpg" | "jpeg") => Ok("image/jpeg"),
-        Some("png") => Ok("image/png"),
-        Some("webp") => Ok("image/webp"),
-        _ => Err(Error::InvalidOption(format!(
-            "format frame tidak didukung: {rel}"
-        ))),
+/// Jenis gambar dari byte awalnya (bukan dari ekstensi nama file).
+fn sniff_media_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
     }
 }
 
-fn safe_join(dir: &Path, rel: &str) -> Result<std::path::PathBuf> {
+/// Baca frame `rel` dari dalam `dir`. Path harus relatif, tidak boleh keluar dari
+/// folder (juga lewat symlink), dan isinya harus gambar JPEG, PNG atau WebP.
+fn read_frame(dir: &Path, rel: &str) -> Result<(&'static str, Vec<u8>)> {
     let p = Path::new(rel);
     if rel.is_empty() || !p.components().all(|c| matches!(c, Component::Normal(_))) {
         return Err(Error::InvalidOption(format!(
@@ -79,7 +79,18 @@ fn safe_join(dir: &Path, rel: &str) -> Result<std::path::PathBuf> {
     if !full.is_file() {
         return Err(Error::NotFound(full));
     }
-    Ok(full)
+    let root = dir.canonicalize()?;
+    let real = full.canonicalize()?;
+    if !real.starts_with(&root) {
+        return Err(Error::InvalidOption(format!(
+            "frame {rel} menunjuk ke luar folder timeline"
+        )));
+    }
+    let bytes = std::fs::read(&real)?;
+    let media_type = sniff_media_type(&bytes).ok_or_else(|| {
+        Error::InvalidOption(format!("frame {rel} bukan gambar JPEG, PNG atau WebP"))
+    })?;
+    Ok((media_type, bytes))
 }
 
 /// Susun badan JSON `POST /v1/messages`: teks dan gambar diselang-seling sesuai urutan waktu.
@@ -90,6 +101,12 @@ pub fn build_claude_request(
 ) -> Result<(Value, PackStats)> {
     if opts.model.trim().is_empty() {
         return Err(Error::InvalidOption("--model wajib diisi".into()));
+    }
+    if opts.prompt.trim().is_empty() {
+        return Err(Error::InvalidOption("prompt tidak boleh kosong".into()));
+    }
+    if opts.max_tokens == 0 {
+        return Err(Error::InvalidOption("max_tokens harus lebih dari 0".into()));
     }
     let total_frames: usize = timeline.segments.iter().map(|s| s.frames.len()).sum();
     let keep = select_evenly(total_frames, opts.max_images);
@@ -136,11 +153,11 @@ pub fn build_claude_request(
                 continue;
             }
             keep_iter.next();
-            let path = safe_join(dir, &frame.path)?;
-            let data = base64::engine::general_purpose::STANDARD.encode(std::fs::read(&path)?);
+            let (media_type, bytes) = read_frame(dir, &frame.path)?;
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
             content.push(json!({
                 "type": "image",
-                "source": {"type": "base64", "media_type": media_type(&frame.path)?, "data": data}
+                "source": {"type": "base64", "media_type": media_type, "data": data}
             }));
             stats.images += 1;
             stats.image_tokens_est += estimate_image_tokens(frame.w, frame.h);
@@ -204,7 +221,7 @@ mod tests {
         let mut segments = Vec::new();
         for i in 0..3u32 {
             let rel = format!("frames/{i:06}.jpg");
-            std::fs::write(dir.join(&rel), [0xFF, 0xD8, i as u8]).unwrap();
+            std::fs::write(dir.join(&rel), [0xFF, 0xD8, 0xFF, i as u8]).unwrap();
             segments.push(Segment {
                 id: i,
                 start_s: 2.0 * i as f64,
@@ -296,7 +313,7 @@ mod tests {
         let img = &content[2]["source"];
         assert_eq!(img["type"], "base64");
         assert_eq!(img["media_type"], "image/jpeg");
-        assert_eq!(img["data"], "/9gA"); // base64 dari FF D8 00
+        assert_eq!(img["data"], "/9j/AA=="); // base64 dari FF D8 FF 00
         assert_eq!(stats.images, 3);
         assert_eq!(stats.images_dropped, 0);
         assert_eq!(stats.image_tokens_est, 3 * 2);
@@ -336,6 +353,48 @@ mod tests {
         std::fs::remove_file(dir.path().join("frames/000001.jpg")).unwrap();
         let err = build_claude_request(&tl, dir.path(), &opts(100)).unwrap_err();
         assert!(matches!(err, crate::Error::NotFound(_)), "{err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_out_of_the_folder_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("rahasia.jpg");
+        std::fs::write(&secret, [0xFF, 0xD8, 0xFF, 0x00]).unwrap();
+        let tl = timeline_with_frames(dir.path());
+        let link = dir.path().join("frames/000000.jpg");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        let err = build_claude_request(&tl, dir.path(), &opts(100)).unwrap_err();
+        assert!(matches!(err, crate::Error::InvalidOption(_)), "{err:?}");
+    }
+
+    #[test]
+    fn file_that_is_not_an_image_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = timeline_with_frames(dir.path());
+        std::fs::write(dir.path().join("frames/000001.jpg"), b"ssh-rsa AAAA").unwrap();
+        let err = build_claude_request(&tl, dir.path(), &opts(100)).unwrap_err();
+        assert!(matches!(err, crate::Error::InvalidOption(_)), "{err:?}");
+    }
+
+    #[test]
+    fn empty_prompt_or_zero_max_tokens_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = timeline_with_frames(dir.path());
+        let mut o = opts(100);
+        o.prompt = " ".into();
+        assert!(matches!(
+            build_claude_request(&tl, dir.path(), &o),
+            Err(crate::Error::InvalidOption(_))
+        ));
+        let mut o = opts(100);
+        o.max_tokens = 0;
+        assert!(matches!(
+            build_claude_request(&tl, dir.path(), &o),
+            Err(crate::Error::InvalidOption(_))
+        ));
     }
 
     #[test]

@@ -82,7 +82,9 @@ curl https://api.anthropic.com/v1/messages \
 Aturan:
 
 - Semua waktu dalam detik dari awal file (sama dengan angka di pemutar video), dibulatkan ke milidetik. File yang cap waktunya tidak mulai dari 0 (misalnya MPEG-TS) tetap dihitung dari awal file.
-- `width` dan `height` adalah ukuran tampilan: metadata rotasi video ponsel sudah diterapkan, dan frame JPEG juga sudah tegak.
+- `width` dan `height` adalah ukuran tampilan: piksel tidak persegi (misalnya DVD 720x576 yang tampil 16:9) sudah dikoreksi dan metadata rotasi video ponsel sudah diterapkan. Frame JPEG juga sudah tegak dan berproporsi benar.
+- `rotation` mengikuti konvensi display matrix ffprobe: derajat berlawanan arah jarum jam (0, 90, 180, 270).
+- Bila audio lebih panjang dari video (misalnya podcast dengan gambar singkat), timeline tetap mencakup seluruh durasi; segmen setelah video berakhir memakai frame terakhir video dengan `reason` `akhir_video`.
 - Bidang yang kosong dihapus, bukan diisi `null`.
 - Transkrip masuk ke segmen yang memuat titik tengah potongan ucapannya.
 - Audio yang hening total (puncak di bawah -60 dBFS) tidak dikirim ke Whisper, supaya Whisper tidak mengarang teks.
@@ -90,20 +92,21 @@ Aturan:
 ## Tes
 
 ```bash
-cargo test --workspace                     # 82 tes
-cargo test --workspace --features vbridge-cli/whisper,vbridge-core/whisper   # 84 tes
+cargo test --workspace                     # 106 tes
+cargo test --workspace --features vbridge-cli/whisper,vbridge-core/whisper   # 109 tes
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
-Tes membuat sendiri video uji kecil dengan sumber `lavfi` FFmpeg (tiga adegan, tanpa audio, audio hening, audio terlambat 1 detik, rotasi ponsel, MPEG-TS dengan offset waktu, VFR, satu shot 65 detik). Tidak ada media yang diunduh.
+Tes membuat sendiri video uji kecil dengan sumber `lavfi` FFmpeg (tiga adegan, tanpa audio, audio hening, audio terlambat 1 detik, video 2 detik dengan audio 6 detik, rotasi ponsel, piksel anamorfik, MPEG-TS dengan offset waktu, VFR, WebM tanpa durasi, satu shot 65 detik). Tidak ada media yang diunduh.
 
 ## Yang belum di Fase 1
 
 - **Transkripsi asli belum diuji ujung ke ujung.** Kode Whisper dibangun dan diuji untuk model yang tidak ada atau rusak, tetapi file model ggml tidak bisa diunduh di lingkungan pengembangan. Di tes, transkripsi memakai transcriber palsu lewat trait `Transcriber`. Coba sekali dengan model asli sebelum dipakai serius.
 - Belum ada VAD dan rasio bicara, profil per jenis video, sampler adaptif, analisis gerak, deteksi wajah, OCR, pembeda pembicara, pemangkasan sesuai anggaran token, cache, atau adapter Gemini. Semua itu Fase 2 sampai 4 di dokumen arsitektur.
 - Frame selalu satu per segmen di titik tengahnya; jalur audio dan visual berjalan di dua thread, tetapi pengambilan frame masih satu per satu.
-- Perkiraan token gambar memakai rumus petak 28×28 piksel; angka pastinya bisa dicek dengan endpoint penghitung token Anthropic.
+- Perkiraan token gambar memakai rumus petak 28×28 piksel dan belum memakai batas per gambar dari API; angka pastinya bisa dicek dengan endpoint penghitung token Anthropic. Ukuran total permintaan juga belum dicek, jadi hati-hati bila `--long-side` dibuat besar.
+- Audio diekstrak utuh ke memori (sekitar 0,5 sampai 0,9 GB pada puncaknya untuk video 2 jam). Membaca bertahap masuk rencana fase skala.
 
 ## Struktur
 

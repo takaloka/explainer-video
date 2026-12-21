@@ -23,6 +23,13 @@ impl WhisperTranscriber {
         if !model_path.is_file() {
             return Err(Error::NotFound(model_path.to_path_buf()));
         }
+        if let Some(lang) = language
+            && (lang.is_empty() || lang.contains('\0') || whisper_rs::get_lang_id(lang).is_none())
+        {
+            return Err(Error::InvalidOption(format!(
+                "bahasa Whisper tidak dikenal: {lang:?} (contoh: id, en)"
+            )));
+        }
         // Tanpa backend log, kait ini membungkam log whisper.cpp/GGML di stderr.
         whisper_rs::install_logging_hooks();
         let ctx = WhisperContext::new_with_params(model_path, WhisperContextParameters::default())
@@ -70,6 +77,20 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(err, crate::Error::NotFound(_)), "{err:?}");
+    }
+
+    #[test]
+    fn unknown_language_is_rejected_before_loading_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("palsu.bin");
+        std::fs::write(&p, b"bukan model").unwrap();
+        for bad in ["xx", "indonesia", "i\0d", ""] {
+            let err = WhisperTranscriber::new(&p, Some(bad)).err().unwrap();
+            assert!(
+                matches!(err, crate::Error::InvalidOption(_)),
+                "{bad:?}: {err:?}"
+            );
+        }
     }
 
     #[test]

@@ -58,6 +58,24 @@ fn analyze_missing_video_fails_with_path_in_message() {
 }
 
 #[test]
+fn missing_video_is_reported_before_the_whisper_model_is_touched() {
+    let out = tempfile::tempdir().unwrap();
+    let a = vbridge()
+        .args([
+            "analyze",
+            "/tidak/ada/video.mp4",
+            "--whisper-model",
+            "/x/ggml.bin",
+            "-o",
+        ])
+        .arg(out.path())
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
+    assert!(stderr.contains("/tidak/ada/video.mp4"), "{stderr}");
+}
+
+#[test]
 fn pack_requires_model() {
     let out = tempfile::tempdir().unwrap();
     vbridge()
