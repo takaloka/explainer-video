@@ -8,7 +8,9 @@ use crate::audio::{SILENCE_DBFS, peak_dbfs};
 /// Satu potongan ucapan bercap waktu (detik dari awal file).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptSegment {
+    #[serde(serialize_with = "crate::timeline::ser::r3")]
     pub start_s: f64,
+    #[serde(serialize_with = "crate::timeline::ser::r3")]
     pub end_s: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker: Option<String>,
