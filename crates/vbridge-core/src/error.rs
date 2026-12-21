@@ -1,0 +1,26 @@
+use std::path::PathBuf;
+
+/// Semua kesalahan pustaka.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("I/O: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("program `{tool}` tidak ditemukan di PATH; pasang dulu (misalnya FFmpeg)")]
+    ToolMissing { tool: String },
+    #[error("perintah gagal (kode {code:?}): {cmd}\n{stderr}")]
+    CommandFailed {
+        cmd: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+    #[error("gagal membaca hasil: {0}")]
+    Parse(String),
+    #[error("JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("tidak ada jalur video di {0}")]
+    NoVideoStream(PathBuf),
+    #[error("file tidak ditemukan: {0}")]
+    NotFound(PathBuf),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
