@@ -52,6 +52,38 @@ pub fn priority_order(frames: &[(f64, u8)]) -> Vec<usize> {
     order
 }
 
+/// Urutan yang menyebar dalam waktu: yang pertama, lalu berulang kali yang
+/// paling jauh dari semua yang sudah terpilih (seri: yang lebih awal). Momen
+/// yang terpencil masuk sebelum frame ke-sekian dari deretan yang rapat.
+pub fn time_spread_order(times: &[f64]) -> Vec<usize> {
+    let n = times.len();
+    let mut order = Vec::with_capacity(n);
+    if n == 0 {
+        return order;
+    }
+    let mut dist = vec![f64::INFINITY; n];
+    let mut taken = vec![false; n];
+    let mut next = 0;
+    for _ in 0..n {
+        taken[next] = true;
+        order.push(next);
+        for i in 0..n {
+            dist[i] = dist[i].min((times[i] - times[next]).abs());
+        }
+        let mut best: Option<usize> = None;
+        for i in (0..n).filter(|&i| !taken[i]) {
+            if best.is_none_or(|b| dist[i] > dist[b]) {
+                best = Some(i);
+            }
+        }
+        match best {
+            Some(b) => next = b,
+            None => break,
+        }
+    }
+    order
+}
+
 /// Tingkat sisi panjang berikutnya di bawah `long_side` (paling kecil 512).
 pub fn next_tier(long_side: u32) -> Option<u32> {
     TIERS.iter().copied().find(|&t| t < long_side)
@@ -60,6 +92,23 @@ pub fn next_tier(long_side: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_spread_reaches_an_isolated_moment_before_a_dense_burst() {
+        // Rekaman layar asli: perintah `cat` sendirian di 17 s, lalu banyak
+        // frame berdekatan saat layar digulir (21..29 s).
+        let t = [
+            9.5, 17.0, 21.0, 21.5, 21.75, 22.25, 22.5, 23.0, 23.25, 24.5, 25.0, 28.0, 34.25,
+        ];
+        let order = time_spread_order(&t);
+        assert_eq!(order.len(), t.len());
+        assert_eq!(&order[..2], &[0, 12]);
+        let pos = order.iter().position(|&i| i == 1).unwrap();
+        assert!(pos <= 4, "{order:?}");
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..t.len()).collect::<Vec<_>>());
+    }
 
     #[test]
     fn fillers_and_repeats_are_removed() {

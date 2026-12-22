@@ -236,11 +236,10 @@ fn extras(tl: &Timeline) -> Vec<Extra> {
             }
         }
     }
-    // Frame tersebar merata dalam waktu; dari tiap frame potongan
+    // Frame tersebar dalam waktu (yang terpencil dulu); dari tiap frame potongan
     // SCREEN_LINE_CHUNK baris teratas dulu (perintah dan keluarannya
     // bersebelahan), lalu potongan berikutnya, dan seterusnya.
-    let spread =
-        crate::budget::priority_order(&frames.iter().map(|f| (f.1, 0u8)).collect::<Vec<_>>());
+    let spread = crate::budget::time_spread_order(&frames.iter().map(|f| f.1).collect::<Vec<_>>());
     let depth = frames.iter().map(|f| f.2.len()).max().unwrap_or(0);
     for chunk in (0..depth).step_by(SCREEN_LINE_CHUNK) {
         for &j in &spread {
