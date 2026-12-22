@@ -331,3 +331,95 @@ fn no_budget_flag_turns_the_default_off() {
     assert!(!s.contains("anggaran"), "{s}");
     assert!(s.contains("(0 dibuang)"), "{s}");
 }
+
+fn analyze_fails(args: &[&str]) -> String {
+    let out = tempfile::tempdir().unwrap();
+    let a = vbridge()
+        .arg("analyze")
+        .arg(fixture("three_scenes.mp4"))
+        .arg("-o")
+        .arg(out.path())
+        .args(args)
+        .assert()
+        .failure();
+    String::from_utf8_lossy(&a.get_output().stderr).to_string()
+}
+
+#[test]
+fn ocr_models_come_as_a_pair() {
+    let e = analyze_fails(&["--ocr-det-model", "/x/det.onnx"]);
+    assert!(e.contains("--ocr-rec-model"), "{e}");
+    let e = analyze_fails(&["--ocr-rec-model", "/x/rec.onnx"]);
+    assert!(e.contains("--ocr-det-model"), "{e}");
+}
+
+#[test]
+fn ocr_needs_adaptive_sampler() {
+    let e = analyze_fails(&[
+        "--sampler",
+        "fixed",
+        "--ocr-det-model",
+        "/x/det.onnx",
+        "--ocr-rec-model",
+        "/x/rec.onnx",
+    ]);
+    assert!(e.contains("--sampler adaptive"), "{e}");
+}
+
+#[cfg(not(feature = "ocr"))]
+#[test]
+fn ocr_models_without_feature_say_how_to_build() {
+    let e = analyze_fails(&[
+        "--ocr-det-model",
+        "/x/det.onnx",
+        "--ocr-rec-model",
+        "/x/rec.onnx",
+    ]);
+    assert!(e.contains("--features ocr"), "{e}");
+}
+
+#[cfg(feature = "ocr")]
+#[test]
+fn ocr_model_path_must_exist() {
+    let e = analyze_fails(&[
+        "--ocr-det-model",
+        "/x/det.onnx",
+        "--ocr-rec-model",
+        "/x/rec.onnx",
+    ]);
+    assert!(e.contains("/x/det.onnx"), "{e}");
+}
+
+#[cfg(feature = "ocr")]
+#[test]
+fn ocr_reads_screen_text_end_to_end() {
+    let (Some(det), Some(rec)) = (
+        std::env::var_os("VBRIDGE_OCR_DET"),
+        std::env::var_os("VBRIDGE_OCR_REC"),
+    ) else {
+        eprintln!("dilewati: VBRIDGE_OCR_DET/VBRIDGE_OCR_REC kosong");
+        return;
+    };
+    let out = tempfile::tempdir().unwrap();
+    let a = vbridge()
+        .arg("analyze")
+        .arg(fixture("lower_third.mp4"))
+        .arg("-o")
+        .arg(out.path())
+        .arg("--ocr-det-model")
+        .arg(det)
+        .arg("--ocr-rec-model")
+        .arg(rec)
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&a.get_output().stdout).to_string();
+    assert!(stdout.contains("2 teks layar"), "{stdout}");
+    let tl = timeline(out.path());
+    let texts: Vec<&str> = tl["segments"][0]["on_screen_text"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["text"].as_str().unwrap())
+        .collect();
+    assert!(texts.contains(&"Narasumber: Ketua Komunitas"), "{texts:?}");
+}

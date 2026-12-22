@@ -67,6 +67,13 @@ enum Command {
         /// Tanpa ini dipakai variabel lingkungan ORT_DYLIB_PATH.
         #[arg(long)]
         onnxruntime: Option<PathBuf>,
+        /// Model deteksi teks ocrs (`text-detection.onnx`, butuh build --features ocr).
+        /// Bersama --ocr-rec-model menyalakan OCR teks layar.
+        #[arg(long, requires = "ocr_rec_model")]
+        ocr_det_model: Option<PathBuf>,
+        /// Model pengenalan teks ocrs (`text-recognition.onnx`).
+        #[arg(long, requires = "ocr_det_model")]
+        ocr_rec_model: Option<PathBuf>,
         /// Ambang scdet 0 sampai 100; makin kecil makin peka.
         #[arg(long, default_value_t = vbridge_core::shots::DEFAULT_THRESHOLD)]
         scene_threshold: f64,
@@ -182,6 +189,36 @@ fn load_detectors(
     }
 }
 
+/// Pembaca OCR bila kedua model diberikan (clap sudah memastikan berpasangan).
+fn load_ocr(
+    det: Option<&PathBuf>,
+    rec: Option<&PathBuf>,
+) -> Result<Option<Box<dyn vbridge_core::ocr::TextReader>>> {
+    let (Some(det), Some(rec)) = (det, rec) else {
+        return Ok(None);
+    };
+    #[cfg(feature = "ocr")]
+    {
+        for m in [det, rec] {
+            if !m.is_file() {
+                bail!("file model OCR tidak ditemukan: {}", m.display());
+            }
+        }
+        let r = vbridge_core::ocrs_reader::OcrsReader::new(det, rec)
+            .context("gagal memuat model OCR")?;
+        Ok(Some(Box::new(r)))
+    }
+    #[cfg(not(feature = "ocr"))]
+    {
+        let _ = rec;
+        bail!(
+            "model OCR {} diberikan, tetapi vbridge dibangun tanpa OCR. \
+             Bangun ulang dengan: cargo build --release --features ocr",
+            det.display()
+        )
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Analyze {
@@ -194,6 +231,8 @@ fn run(cli: Cli) -> Result<()> {
             vad_model,
             face_model,
             onnxruntime,
+            ocr_det_model,
+            ocr_rec_model,
             scene_threshold,
             max_segment,
         } => {
@@ -205,12 +244,18 @@ fn run(cli: Cli) -> Result<()> {
             if !adaptive && (vad_model.is_some() || face_model.is_some()) {
                 bail!("--vad-model dan --face-model hanya dipakai dengan --sampler adaptive");
             }
+            if !adaptive && ocr_det_model.is_some() {
+                bail!(
+                    "--ocr-det-model dan --ocr-rec-model hanya dipakai dengan --sampler adaptive"
+                );
+            }
             let transcriber = load_transcriber(whisper_model.as_ref(), language.as_deref())?;
             let (vad, faces) = load_detectors(
                 vad_model.as_ref(),
                 face_model.as_ref(),
                 onnxruntime.as_ref(),
             )?;
+            let ocr = load_ocr(ocr_det_model.as_ref(), ocr_rec_model.as_ref())?;
             let opts = AnalyzeOptions {
                 long_side: long_side.unwrap_or(vbridge_core::frames::DEFAULT_LONG_SIDE),
                 scene_threshold,
@@ -222,6 +267,7 @@ fn run(cli: Cli) -> Result<()> {
                 transcriber: transcriber.as_deref(),
                 vad: vad.as_deref(),
                 faces: faces.as_deref(),
+                ocr: ocr.as_deref(),
             };
             let a = analyze_with(&video, &out, &opts, &engines)
                 .with_context(|| format!("gagal menganalisis {}", video.display()))?;
@@ -248,8 +294,20 @@ fn run(cli: Cli) -> Result<()> {
                     )
                 })
                 .unwrap_or_default();
+            let screen = if ocr.is_some() {
+                let n: usize = a
+                    .timeline
+                    .segments
+                    .iter()
+                    .map(|s| s.on_screen_text.len())
+                    .sum::<usize>()
+                    + a.timeline.media.persistent_text.len();
+                format!(", {n} teks layar")
+            } else {
+                String::new()
+            };
             println!(
-                "{} segmen, {} frame{profile}, {status}. Hasil: {}",
+                "{} segmen, {} frame{profile}, {status}{screen}. Hasil: {}",
                 a.timeline.segments.len(),
                 a.timeline
                     .segments

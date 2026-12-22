@@ -12,6 +12,7 @@ use crate::audio::{SILENCE_DBFS, extract_pcm16k, peak_dbfs};
 use crate::camera::{MotionSample, MotionText, describe as describe_motion};
 use crate::faces::{FaceDetector, FaceStats, face_stats};
 use crate::frames::{extract_frame, target_dims};
+use crate::ocr::{Deduped, FrameText, OcrLine, TextReader, clean_line, dedupe, ocr_candidate};
 use crate::pipeline::{
     Analysis, AnalyzeOptions, Engines, LAST_FRAME_MARGIN_S, TranscriptStatus, clean_frames_dir,
     media_section, remove_old_timeline, write_timeline,
@@ -147,38 +148,52 @@ pub(crate) fn run(
         })
         .collect();
 
+    // Teks layar dari frame terpilih.
+    let screen = match engines.ocr {
+        Some(reader) => read_screen_text(input, &info, out_dir, &frames_per_window, reader)?,
+        None => Deduped {
+            per_segment: vec![Vec::new(); windows.len()],
+            persistent: Vec::new(),
+        },
+    };
+
     let per_window = assign_transcript(&windows, &audio.transcript);
     let segments = windows
         .iter()
         .zip(frames_per_window)
         .zip(per_window)
         .zip(motion)
+        .zip(screen.per_segment)
         .enumerate()
-        .map(|(i, (((win, frames), transcript), motion))| {
-            let si = shot_index(&visual.shots, win.shot_id);
-            let f = &features[si];
-            Segment {
-                id: i as u32,
-                start_s: win.start_s,
-                end_s: win.end_s,
-                shot_id: win.shot_id,
-                profile: Some(profiles[si]),
-                features: Some(SegmentFeatures {
-                    motion: f.visual.motion,
-                    faces: f.faces.map(|fs| fs.faces),
-                    text_density: f.visual.text_density,
-                    speech_ratio: f.speech_ratio,
-                }),
-                camera: motion.camera,
-                objects_motion: motion.objects,
-                frames,
-                transcript,
-            }
-        })
+        .map(
+            |(i, ((((win, frames), transcript), motion), on_screen_text))| {
+                let si = shot_index(&visual.shots, win.shot_id);
+                let f = &features[si];
+                Segment {
+                    id: i as u32,
+                    start_s: win.start_s,
+                    end_s: win.end_s,
+                    shot_id: win.shot_id,
+                    profile: Some(profiles[si]),
+                    features: Some(SegmentFeatures {
+                        motion: f.visual.motion,
+                        faces: f.faces.map(|fs| fs.faces),
+                        text_density: f.visual.text_density,
+                        speech_ratio: f.speech_ratio,
+                    }),
+                    camera: motion.camera,
+                    objects_motion: motion.objects,
+                    frames,
+                    transcript,
+                    on_screen_text,
+                }
+            },
+        )
         .collect();
 
     let mut media = media_section(input, &info)?;
     media.dominant_profile = dominant(&weighted);
+    media.persistent_text = screen.persistent;
     let timeline = Timeline {
         version: SCHEMA_VERSION_ADAPTIVE.to_string(),
         media,
@@ -371,4 +386,108 @@ fn extract_all(input: &Path, stream: usize, jobs: &[(PathBuf, f64, (u32, u32))])
         Some(e) => Err(e),
         None => Ok(()),
     }
+}
+
+/// Frame yang sisi panjangnya di bawah ini diambil ulang lebih besar untuk OCR.
+pub const OCR_MIN_LONG_SIDE: u32 = 1024;
+/// Sisi panjang frame ambil ulang untuk OCR.
+pub const OCR_LONG_SIDE: u32 = 1280;
+
+/// Baca teks layar pada frame terpilih yang padat tepi, paling banyak 4 sekaligus,
+/// lalu buang yang berulang. Kotak diskalakan ke ukuran tampilan video.
+fn read_screen_text(
+    input: &Path,
+    info: &MediaInfo,
+    out_dir: &Path,
+    frames: &[Vec<FrameRef>],
+    reader: &dyn TextReader,
+) -> Result<Deduped> {
+    let jobs: Vec<(usize, usize, &FrameRef)> = frames
+        .iter()
+        .enumerate()
+        .flat_map(|(i, fs)| fs.iter().enumerate().map(move |(k, f)| (i, k, f)))
+        .collect();
+    let (disp_w, disp_h) = info.display_dims();
+    let read_one = |&(i, k, f): &(usize, usize, &FrameRef)| -> Result<Option<FrameText>> {
+        let open = |p: &Path| {
+            image::open(p)
+                .map_err(|e| Error::Parse(format!("gagal membaca frame {}: {e}", p.display())))
+        };
+        let img = open(&out_dir.join(&f.path))?;
+        let gray = img.to_luma8();
+        if !ocr_candidate(gray.as_raw(), gray.width() as usize, gray.height() as usize) {
+            return Ok(None);
+        }
+        // Teks kecil butuh resolusi: ambil ulang frame yang kecil, tanpa memperbesar video.
+        let big = target_dims(disp_w, disp_h, OCR_LONG_SIDE);
+        let rgb = if f.w.max(f.h) < OCR_MIN_LONG_SIDE && big.0.max(big.1) > f.w.max(f.h) {
+            let tmp = out_dir.join(format!(".ocr-{i:06}-{k:02}.jpg"));
+            let got =
+                extract_frame(input, info.video_stream, f.t_s, big, &tmp).and_then(|()| open(&tmp));
+            let _ = std::fs::remove_file(&tmp);
+            got?.to_rgb8()
+        } else {
+            img.to_rgb8()
+        };
+        let (iw, ih) = rgb.dimensions();
+        let (sx, sy) = (
+            f64::from(disp_w) / f64::from(iw.max(1)),
+            f64::from(disp_h) / f64::from(ih.max(1)),
+        );
+        let scale = |v: u32, s: f64, max: u32| ((f64::from(v) * s).round() as u32).min(max);
+        let lines: Vec<OcrLine> = reader
+            .read(&rgb)?
+            .into_iter()
+            .filter_map(|l| {
+                let text = clean_line(&l.text)?;
+                let [x0, y0, x1, y1] = l.bbox;
+                Some(OcrLine {
+                    text,
+                    bbox: [
+                        scale(x0, sx, disp_w),
+                        scale(y0, sy, disp_h),
+                        scale(x1, sx, disp_w),
+                        scale(y1, sy, disp_h),
+                    ],
+                })
+            })
+            .collect();
+        Ok(Some(FrameText {
+            t_s: f.t_s,
+            segment: i,
+            lines,
+        }))
+    };
+
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(4)
+        .min(jobs.len().max(1));
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<Result<Option<FrameText>>>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(job) = jobs.get(n) else { break };
+                    let r = read_one(job);
+                    let failed = r.is_err();
+                    results.lock().unwrap_or_else(|p| p.into_inner()).push(r);
+                    if failed {
+                        // Hentikan pekerja lain secepatnya.
+                        next.store(jobs.len(), Ordering::SeqCst);
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let mut texts = Vec::new();
+    for r in results.into_inner().unwrap_or_else(|p| p.into_inner()) {
+        if let Some(t) = r? {
+            texts.push(t);
+        }
+    }
+    Ok(dedupe(&texts, frames.len()))
 }

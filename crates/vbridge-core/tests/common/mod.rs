@@ -251,6 +251,13 @@ fn recipe(name: &str) -> Vec<&'static str> {
             "-i",
             "color=c=gray:size=960x540:rate=25:duration=4,geq=lum='mod(X*X*31+Y*Y*17+X*Y*7\\,255)':cb=128:cr=128,boxblur=2,zoompan=z='1+0.08*on/25':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=480x270:fps=25",
         ],
+        // Fase 3: teks bawah layar dan watermark di atas latar statis 1280x720.
+        "lower_third.mp4" => vec![
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x334455:size=1280x720:rate=25:duration=5,drawtext=font=Sans:text='Narasumber\\: Ketua Komunitas':fontsize=40:fontcolor=white:x=60:y=600:box=1:boxcolor=black@0.6,drawtext=font=Sans:text='takaloka.in':fontsize=24:fontcolor=white:x=1100:y=30",
+        ],
         other => panic!("fixture tidak dikenal: {other}"),
     };
     a.extend_from_slice(X264);

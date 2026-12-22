@@ -37,7 +37,9 @@ pub struct Deduped {
 }
 
 /// Ambang kepadatan tepi tajam satu petak (kisi 4×4) agar frame dibaca OCR.
-pub const OCR_TILE_EDGES: f32 = 0.04;
+/// Dikalibrasi: watermark 10 px di frame 512 px ≈ 0,027, teks bawah layar ≈ 0,1,
+/// layar polos 0. Frame alami yang detail ikut terbaca (biaya waktu, bukan galat).
+pub const OCR_TILE_EDGES: f32 = 0.02;
 /// Rasio kemiripan Levenshtein minimal agar dua baris dianggap sama.
 pub const SIMILAR_RATIO: f32 = 0.85;
 /// Teks dianggap selalu tampil bila ada di porsi frame ber-OCR sebanyak ini...

@@ -78,6 +78,9 @@ pub struct MediaSection {
     /// Profil dengan total durasi terbesar (mode adaptive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dominant_profile: Option<Profile>,
+    /// Teks layar yang tampil hampir sepanjang video (watermark, nama kanal).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub persistent_text: Vec<String>,
 }
 
 /// Segmen waktu: satu shot, atau satu potongan dari shot yang panjang.
@@ -105,6 +108,9 @@ pub struct Segment {
     pub frames: Vec<FrameRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcript: Vec<TranscriptSegment>,
+    /// Teks layar baru di segmen ini (OCR, sudah dideduplikasi).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_screen_text: Vec<ScreenText>,
 }
 
 /// Fitur shot yang ditulis ke timeline (dibulatkan ke 3 desimal).

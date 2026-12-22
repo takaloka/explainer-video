@@ -90,6 +90,8 @@ pub struct Engines<'a> {
     pub vad: Option<&'a dyn crate::vad::VoiceDetector>,
     /// Detektor wajah untuk mode adaptive; tanpa ini jumlah wajah tidak diketahui.
     pub faces: Option<&'a dyn crate::faces::FaceDetector>,
+    /// Pembaca teks layar untuk mode adaptive; tanpa ini OCR dilewati.
+    pub ocr: Option<&'a dyn crate::ocr::TextReader>,
 }
 
 /// Analisis dengan mesin pilihan. Mode ditentukan `opts.adaptive`.
@@ -161,6 +163,7 @@ pub(crate) fn media_section(input: &Path, info: &MediaInfo) -> Result<MediaSecti
         rotation: info.rotation,
         audio_tracks: info.audio_tracks,
         dominant_profile: None,
+        persistent_text: Vec::new(),
     })
 }
 
@@ -232,6 +235,7 @@ fn analyze_fixed(
             objects_motion: None,
             frames: vec![frame],
             transcript,
+            on_screen_text: Vec::new(),
         })
         .collect();
 

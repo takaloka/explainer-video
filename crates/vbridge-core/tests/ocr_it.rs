@@ -3,6 +3,8 @@
 //! kosong (model `text-detection.onnx` dan `text-recognition.onnx` ocrs).
 #![cfg(feature = "ocr")]
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -74,4 +76,52 @@ fn reads_lower_third() {
         lt.bbox
     );
     assert!(x1 > 500 && x1 < 700 && y1 > y0 && y1 < 660, "{:?}", lt.bbox);
+}
+
+#[test]
+fn pipeline_reads_lower_third_video() {
+    let (Some(det), Some(rec)) = (env_path("VBRIDGE_OCR_DET"), env_path("VBRIDGE_OCR_REC")) else {
+        return;
+    };
+    let reader = OcrsReader::new(&det, &rec).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let a = vbridge_core::pipeline::analyze_with(
+        &common::fixture("lower_third.mp4"),
+        out.path(),
+        &vbridge_core::pipeline::AnalyzeOptions {
+            adaptive: true,
+            ..Default::default()
+        },
+        &vbridge_core::pipeline::Engines {
+            ocr: Some(&reader),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let all: Vec<&vbridge_core::timeline::ScreenText> = a
+        .timeline
+        .segments
+        .iter()
+        .flat_map(|s| &s.on_screen_text)
+        .collect();
+    let lt = all
+        .iter()
+        .find(|t| t.text == "Narasumber: Ketua Komunitas")
+        .unwrap_or_else(|| panic!("{all:?}"));
+    let [x0, y0, ..] = lt.bbox;
+    assert!(
+        (45..=80).contains(&x0) && (585..=620).contains(&y0),
+        "{:?}",
+        lt.bbox
+    );
+    assert!(all.iter().any(|t| t.text == "takaloka.in"), "{all:?}");
+    // Tiap teks hanya sekali.
+    assert_eq!(all.len(), 2, "{all:?}");
+    // Berkas sementara OCR tidak tertinggal.
+    let leftovers: Vec<_> = std::fs::read_dir(out.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".ocr-"))
+        .collect();
+    assert!(leftovers.is_empty());
 }

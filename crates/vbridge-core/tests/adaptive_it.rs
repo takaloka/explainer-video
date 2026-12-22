@@ -372,3 +372,80 @@ fn zoom_video_says_zoom_in() {
     assert_eq!(cameras(&a.timeline), vec![Some("zoom in".to_string())]);
     assert_eq!(a.timeline.segments[0].objects_motion, None);
 }
+
+/// Pembaca OCR palsu: dua baris tetap, kotak seluas gambar yang diterima.
+struct FakeOcr {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl vbridge_core::ocr::TextReader for FakeOcr {
+    fn read(&self, rgb: &image::RgbImage) -> Result<Vec<vbridge_core::ocr::OcrLine>> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (w, h) = rgb.dimensions();
+        Ok(vec![
+            vbridge_core::ocr::OcrLine {
+                text: "Diskon 50%".into(),
+                bbox: [0, 0, w, h],
+            },
+            vbridge_core::ocr::OcrLine {
+                text: "|".into(),
+                bbox: [0, 0, 1, 1],
+            },
+        ])
+    }
+}
+
+#[test]
+fn ocr_text_is_deduplicated_and_scaled_to_video_pixels() {
+    let ocr = FakeOcr {
+        calls: Default::default(),
+    };
+    let (a, _o) = run(
+        "promo.mp4",
+        &Engines {
+            ocr: Some(&ocr),
+            ..Engines::default()
+        },
+    );
+    let tl = &a.timeline;
+    let frames: usize = tl.segments.iter().map(|s| s.frames.len()).sum();
+    assert!(frames > 1, "promo harus punya beberapa frame");
+    // Semua frame promo bertepi tajam, jadi semuanya dibaca.
+    assert_eq!(ocr.calls.load(std::sync::atomic::Ordering::SeqCst), frames);
+    let all: Vec<&vbridge_core::timeline::ScreenText> =
+        tl.segments.iter().flat_map(|s| &s.on_screen_text).collect();
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].text, "Diskon 50%");
+    assert_eq!(all[0].bbox, [0, 0, 320, 240]);
+    assert_eq!(all[0].t_s, tl.segments[0].frames[0].t_s);
+}
+
+#[test]
+fn flat_frames_are_not_read() {
+    let ocr = FakeOcr {
+        calls: Default::default(),
+    };
+    // three_scenes: adegan merah polos tidak dibaca OCR.
+    let (a, _o) = run(
+        "three_scenes.mp4",
+        &Engines {
+            ocr: Some(&ocr),
+            ..Engines::default()
+        },
+    );
+    let frames: usize = a.timeline.segments.iter().map(|s| s.frames.len()).sum();
+    let calls = ocr.calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(calls >= 1 && calls < frames, "{calls} dari {frames}");
+}
+
+#[test]
+fn no_reader_means_no_on_screen_text() {
+    let (a, _o) = run("promo.mp4", &Engines::default());
+    assert!(
+        a.timeline
+            .segments
+            .iter()
+            .all(|s| s.on_screen_text.is_empty())
+    );
+    assert!(a.timeline.media.persistent_text.is_empty());
+}

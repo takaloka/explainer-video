@@ -170,19 +170,23 @@ fn assemble(
     };
 
     let m = &timeline.media;
-    push_text(
-        &mut content,
-        format!(
-            "Video: {}, durasi {:.3} s, {}x{} piksel, {} segmen. Setiap segmen diawali \
-             rentang waktunya (detik dari awal video), lalu frame kuncinya, lalu \
-             transkripnya bila ada. Sebut waktu dalam detik saat menjawab.",
-            m.file,
-            m.duration_s,
-            m.width,
-            m.height,
-            timeline.segments.len()
-        ),
+    let mut intro = format!(
+        "Video: {}, durasi {:.3} s, {}x{} piksel, {} segmen. Setiap segmen diawali \
+         rentang waktunya (detik dari awal video), lalu frame kuncinya, lalu \
+         transkripnya bila ada. Sebut waktu dalam detik saat menjawab.",
+        m.file,
+        m.duration_s,
+        m.width,
+        m.height,
+        timeline.segments.len()
     );
+    if !m.persistent_text.is_empty() {
+        intro.push_str(&format!(
+            " Teks yang tampil hampir sepanjang video: {}.",
+            m.persistent_text.join("; ")
+        ));
+    }
+    push_text(&mut content, intro);
 
     let mut frame_index = 0usize;
     for seg in &timeline.segments {
@@ -219,6 +223,14 @@ fn assemble(
             }));
             stats.images += 1;
             stats.image_tokens_est += estimate_image_tokens(w, h);
+        }
+        if !seg.on_screen_text.is_empty() {
+            let lines: Vec<String> = seg
+                .on_screen_text
+                .iter()
+                .map(|t| format!("[{:.3} s] {}", t.t_s, t.text))
+                .collect();
+            push_text(&mut content, format!("Teks layar:\n{}", lines.join("\n")));
         }
         if !seg.transcript.is_empty() {
             let lines: Vec<String> = seg
@@ -804,6 +816,38 @@ mod tests {
         // Segmen lain tanpa bidang gerak tidak mendapat baris kosong.
         let h0 = t.iter().find(|x| x.contains("segmen 0")).unwrap();
         assert!(!h0.contains("Kamera"), "{h0}");
+    }
+
+    #[test]
+    fn screen_text_follows_the_frames_and_persistent_text_is_in_the_intro() {
+        use crate::timeline::ScreenText;
+        let dir = tempfile::tempdir().unwrap();
+        let mut tl = timeline_with_frames(dir.path());
+        tl.media.persistent_text = vec!["takaloka.in".into()];
+        tl.segments[1].on_screen_text = vec![ScreenText {
+            t_s: 3.0,
+            text: "Narasumber: Ketua Komunitas".into(),
+            bbox: [40, 900, 820, 980],
+        }];
+        let (body, _) = build_claude_request(&tl, dir.path(), &opts(100)).unwrap();
+        let t = texts(&body);
+        assert!(
+            t[0].contains("Teks yang tampil hampir sepanjang video: takaloka.in."),
+            "{}",
+            t[0]
+        );
+        let i = t
+            .iter()
+            .position(|x| x.starts_with("Teks layar:"))
+            .expect("blok teks layar");
+        assert_eq!(t[i], "Teks layar:\n[3.000 s] Narasumber: Ketua Komunitas");
+        // Setelah gambar segmen 1, sebelum transkripnya.
+        assert!(t[i - 1].contains("segmen 1"), "{t:?}");
+        assert!(t[i + 1].starts_with("Transkrip:"), "{t:?}");
+        // Timeline tanpa teks layar tidak berubah.
+        let plain = timeline_with_frames(dir.path());
+        let (b2, _) = build_claude_request(&plain, dir.path(), &opts(100)).unwrap();
+        assert!(!texts(&b2).iter().any(|x| x.contains("Teks")));
     }
 
     #[test]
