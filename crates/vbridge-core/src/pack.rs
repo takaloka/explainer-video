@@ -38,6 +38,8 @@ pub struct PackStats {
     pub images_downscaled: usize,
     /// Anggaran yang dipakai pemangkas, bila ada.
     pub budget_tokens: Option<u64>,
+    /// Baris teks Fase 3 (kalimat gerak/pembicara, teks layar) yang dibuang pemangkas.
+    pub text_lines_dropped: usize,
     /// Perkiraan token (gambar + teks) per menit video.
     pub tokens_per_min: f64,
 }
@@ -112,7 +114,14 @@ pub fn build_claude_request(
     for i in &keep {
         choice[*i] = Choice::Native;
     }
-    let (body, mut stats) = assemble(timeline, dir, opts, &choice, false)?;
+    let (body, mut stats) = assemble(
+        timeline,
+        dir,
+        opts,
+        &choice,
+        false,
+        &TextChoice::all(timeline),
+    )?;
     stats.images_dropped = total_frames - keep.len();
     Ok((body, stats))
 }
@@ -153,6 +162,91 @@ fn resize_jpeg(bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Teks Fase 3 yang ikut payload: tambahan pembuka (pembicara, teks yang
+/// selalu tampil), baris Kamera/Gerak objek/Pembicara per segmen, dan baris
+/// teks layar per segmen. Teks Fase 1 (rentang, transkrip) selalu ikut.
+#[derive(Debug, Clone)]
+struct TextChoice {
+    intro: bool,
+    notes: Vec<bool>,
+    screen: Vec<Vec<bool>>,
+}
+
+/// Satu bagian teks Fase 3 yang bisa dibuang pemangkas.
+#[derive(Debug, Clone, Copy)]
+enum Extra {
+    Intro,
+    Notes(usize),
+    Screen(usize, usize),
+}
+
+impl TextChoice {
+    fn none(tl: &Timeline) -> Self {
+        Self {
+            intro: false,
+            notes: vec![false; tl.segments.len()],
+            screen: tl
+                .segments
+                .iter()
+                .map(|s| vec![false; s.on_screen_text.len()])
+                .collect(),
+        }
+    }
+
+    fn all(tl: &Timeline) -> Self {
+        let mut c = Self::none(tl);
+        for e in extras(tl) {
+            c.add(e);
+        }
+        c
+    }
+
+    fn add(&mut self, e: Extra) {
+        match e {
+            Extra::Intro => self.intro = true,
+            Extra::Notes(i) => self.notes[i] = true,
+            Extra::Screen(i, k) => self.screen[i][k] = true,
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.intro || self.notes.iter().any(|b| *b) || self.screen.iter().flatten().any(|b| *b)
+    }
+}
+
+/// Bagian teks Fase 3 yang ada, berurutan prioritas: pembuka, catatan
+/// gerak/pembicara per segmen, lalu teks layar tersebar merata dalam waktu.
+fn extras(tl: &Timeline) -> Vec<Extra> {
+    let mut out = Vec::new();
+    if !tl.speakers.is_empty() || !tl.media.persistent_text.is_empty() {
+        out.push(Extra::Intro);
+    }
+    for (i, s) in tl.segments.iter().enumerate() {
+        if s.camera.is_some() || s.objects_motion.is_some() || !s.speakers.is_empty() {
+            out.push(Extra::Notes(i));
+        }
+    }
+    let lines: Vec<(usize, usize, f64)> = tl
+        .segments
+        .iter()
+        .enumerate()
+        .flat_map(|(i, s)| {
+            s.on_screen_text
+                .iter()
+                .enumerate()
+                .map(move |(k, t)| (i, k, t.t_s))
+        })
+        .collect();
+    let spread =
+        crate::budget::priority_order(&lines.iter().map(|l| (l.2, 0u8)).collect::<Vec<_>>());
+    out.extend(
+        spread
+            .into_iter()
+            .map(|j| Extra::Screen(lines[j].0, lines[j].1)),
+    );
+    out
+}
+
 /// Rakit payload: `choice[i]` menentukan frame ke-i; `clean` membersihkan transkrip.
 fn assemble(
     timeline: &Timeline,
@@ -160,6 +254,7 @@ fn assemble(
     opts: &PackOptions,
     choice: &[Choice],
     clean: bool,
+    text: &TextChoice,
 ) -> Result<(Value, PackStats)> {
     let mut stats = PackStats::default();
     let mut text_chars = 0usize;
@@ -170,17 +265,23 @@ fn assemble(
     };
 
     let m = &timeline.media;
+    let order = if text.any() {
+        "lalu catatan gerak kamera, gerak objek dan pembicara bila ada, lalu frame \
+         kuncinya, lalu teks layar dan transkripnya bila ada"
+    } else {
+        "lalu frame kuncinya, lalu transkripnya bila ada"
+    };
     let mut intro = format!(
         "Video: {}, durasi {:.3} s, {}x{} piksel, {} segmen. Setiap segmen diawali \
-         rentang waktunya (detik dari awal video), lalu frame kuncinya, lalu \
-         transkripnya bila ada. Sebut waktu dalam detik saat menjawab.",
+         rentang waktunya (detik dari awal video), {order}. Sebut waktu dalam detik \
+         saat menjawab.",
         m.file,
         m.duration_s,
         m.width,
         m.height,
         timeline.segments.len()
     );
-    if !timeline.speakers.is_empty() {
+    if text.intro && !timeline.speakers.is_empty() {
         let list: Vec<String> = timeline
             .speakers
             .iter()
@@ -188,7 +289,7 @@ fn assemble(
             .collect();
         intro.push_str(&format!(" Pembicara terdeteksi: {}.", list.join(", ")));
     }
-    if !m.persistent_text.is_empty() {
+    if text.intro && !m.persistent_text.is_empty() {
         intro.push_str(&format!(
             " Teks yang tampil hampir sepanjang video: {}.",
             m.persistent_text.join("; ")
@@ -197,18 +298,19 @@ fn assemble(
     push_text(&mut content, intro);
 
     let mut frame_index = 0usize;
-    for seg in &timeline.segments {
+    for (si, seg) in timeline.segments.iter().enumerate() {
         let mut header = format!(
             "[{:.3} s sampai {:.3} s] segmen {}, shot {}",
             seg.start_s, seg.end_s, seg.id, seg.shot_id
         );
-        if let Some(c) = &seg.camera {
+        let notes = text.notes.get(si).copied().unwrap_or(false);
+        if let Some(c) = seg.camera.as_ref().filter(|_| notes) {
             header.push_str(&format!("\nKamera: {c}"));
         }
-        if let Some(o) = &seg.objects_motion {
+        if let Some(o) = seg.objects_motion.as_ref().filter(|_| notes) {
             header.push_str(&format!("\nGerak objek: {o}"));
         }
-        if !seg.speakers.is_empty() {
+        if notes && !seg.speakers.is_empty() {
             header.push_str(&format!("\nPembicara: {}", seg.speakers.join(", ")));
         }
         push_text(&mut content, header);
@@ -235,12 +337,15 @@ fn assemble(
             stats.images += 1;
             stats.image_tokens_est += estimate_image_tokens(w, h);
         }
-        if !seg.on_screen_text.is_empty() {
-            let lines: Vec<String> = seg
-                .on_screen_text
-                .iter()
-                .map(|t| format!("[{:.3} s] {}", t.t_s, t.text))
-                .collect();
+        let keep = text.screen.get(si);
+        let lines: Vec<String> = seg
+            .on_screen_text
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| keep.and_then(|v| v.get(*k)).copied().unwrap_or(false))
+            .map(|(_, t)| format!("[{:.3} s] {}", t.t_s, t.text))
+            .collect();
+        if !lines.is_empty() {
             push_text(&mut content, format!("Teks layar:\n{}", lines.join("\n")));
         }
         if !seg.transcript.is_empty() {
@@ -290,47 +395,19 @@ fn assemble(
 /// Bagian anggaran yang disisihkan untuk prompt dan jawaban.
 pub const BUDGET_RESERVE: f64 = 0.10;
 
-/// Anggaran yang membuat isi payload adaptif tidak lebih mahal dari Fase 1:
-/// teks (tanpa pembersihan) ditambah satu frame per segmen pada sisi panjang
-/// 768 px (bawaan Fase 1), lalu ditambah cadangan [`BUDGET_RESERVE`].
-pub fn phase1_equivalent_budget(timeline: &Timeline, opts: &PackOptions) -> u64 {
-    let none = vec![Choice::Drop; timeline.segments.iter().map(|s| s.frames.len()).sum()];
-    // Tanpa gambar, rakitan tidak membaca file frame, jadi folder tidak dipakai.
-    let text = assemble(timeline, Path::new("."), opts, &none, false)
-        .map(|(_, st)| st.text_tokens_est)
-        .unwrap_or(0);
-    let m = &timeline.media;
-    let (w, h) = crate::frames::target_dims(m.width, m.height, crate::frames::DEFAULT_LONG_SIDE);
-    let images = estimate_image_tokens(w, h) * timeline.segments.len() as u64;
-    ((text + images) as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64
+/// Frame dalam urutan timeline, dengan prioritas dan ukuran turunannya.
+struct FrameItem {
+    t_s: f64,
+    priority: u8,
+    native: (u32, u32),
+    smaller: Option<(u32, u32)>,
 }
 
-/// Seperti [`build_claude_request`], tetapi dipangkas agar perkiraan token
-/// masuk `budget_tokens` (dikurangi [`BUDGET_RESERVE`]): teks dulu (transkrip
-/// dibersihkan dari kata pengisi), lalu frame menurut prioritas alasannya;
-/// bila tidak semua muat, resolusi diturunkan satu tingkat sebelum frame
-/// dibuang, kecuali segmen `screen_recording`.
-pub fn build_claude_request_budget(
-    timeline: &Timeline,
-    dir: &Path,
-    opts: &PackOptions,
-    budget_tokens: u64,
-) -> Result<(Value, PackStats)> {
-    use crate::budget::{next_tier, priority_order};
+fn frame_items(timeline: &Timeline) -> Vec<FrameItem> {
+    use crate::budget::next_tier;
     use crate::profile::Profile;
     use crate::sampler::reason_priority;
-
-    validate(opts)?;
-    let available = (budget_tokens as f64 * (1.0 - BUDGET_RESERVE)).floor() as u64;
-
-    // Semua frame berurutan, dengan prioritas dan ukuran turunannya.
-    struct Item {
-        t_s: f64,
-        priority: u8,
-        native: (u32, u32),
-        smaller: Option<(u32, u32)>,
-    }
-    let mut items: Vec<Item> = Vec::new();
+    let mut items = Vec::new();
     for seg in &timeline.segments {
         let screen = seg.profile == Some(Profile::ScreenRecording);
         for f in &seg.frames {
@@ -339,7 +416,7 @@ pub fn build_claude_request_budget(
             } else {
                 next_tier(f.w.max(f.h)).map(|t| crate::frames::target_dims(f.w, f.h, t))
             };
-            items.push(Item {
+            items.push(FrameItem {
                 t_s: f.t_s,
                 priority: reason_priority(&f.reason),
                 native: (f.w, f.h),
@@ -347,27 +424,122 @@ pub fn build_claude_request_budget(
             });
         }
     }
+    items
+}
 
-    // Teks dulu.
-    let no_images = vec![Choice::Drop; items.len()];
-    let (_, text_only) = assemble(timeline, dir, opts, &no_images, true)?;
-    let text = text_only.text_tokens_est;
-    if text > available {
-        return Err(Error::InvalidOption(format!(
-            "anggaran {budget_tokens} token terlalu kecil: teks saja sekitar {text} token, \
-             ditambah cadangan {:.0}% untuk prompt dan jawaban; naikkan sampai minimal {} token",
-            BUDGET_RESERVE * 100.0,
-            (text as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64
-        )));
-    }
-    let room = available - text;
-
-    let order = priority_order(
+/// Urutan masuk frame menurut prioritas.
+fn frame_order(items: &[FrameItem]) -> Vec<usize> {
+    crate::budget::priority_order(
         &items
             .iter()
             .map(|i| (i.t_s, i.priority))
             .collect::<Vec<_>>(),
-    );
+    )
+}
+
+/// Biaya frame pertama dalam urutan prioritas pada ukuran terkecilnya: frame
+/// ini selalu disisakan tempat sebelum teks Fase 3 yang opsional.
+fn floor_frame_cost(items: &[FrameItem], order: &[usize], max_images: usize) -> u64 {
+    match order.first() {
+        Some(&i) if max_images > 0 => {
+            let (w, h) = items[i].smaller.unwrap_or(items[i].native);
+            estimate_image_tokens(w, h)
+        }
+        _ => 0,
+    }
+}
+
+/// Perkiraan token teks dengan pilihan teks Fase 3 tertentu (tanpa gambar).
+fn text_tokens(
+    timeline: &Timeline,
+    opts: &PackOptions,
+    clean: bool,
+    text: &TextChoice,
+) -> Result<u64> {
+    let none = vec![Choice::Drop; timeline.segments.iter().map(|s| s.frames.len()).sum()];
+    // Tanpa gambar, rakitan tidak membaca file frame, jadi folder tidak dipakai.
+    assemble(timeline, Path::new("."), opts, &none, clean, text).map(|(_, st)| st.text_tokens_est)
+}
+
+/// Anggaran bawaan untuk timeline adaptive: biaya payload Fase 1 untuk video
+/// yang sama, yaitu teks Fase 1 (tanpa pembersihan, tanpa bidang Fase 3)
+/// ditambah satu frame per segmen pada sisi panjang 768 px (bawaan Fase 1),
+/// lalu ditambah cadangan [`BUDGET_RESERVE`]. Teks Fase 3 (gerak, pembicara,
+/// teks layar) masuk dari anggaran ini, bukan ditambahkan di atasnya. Paling
+/// sedikit cukup untuk teks Fase 1 dan satu frame berprioritas tertinggi.
+pub fn phase1_equivalent_budget(timeline: &Timeline, opts: &PackOptions) -> u64 {
+    let none = TextChoice::none(timeline);
+    let text = text_tokens(timeline, opts, false, &none).unwrap_or(0);
+    let m = &timeline.media;
+    let (w, h) = crate::frames::target_dims(m.width, m.height, crate::frames::DEFAULT_LONG_SIDE);
+    let images = estimate_image_tokens(w, h) * timeline.segments.len() as u64;
+    let phase1 = ((text + images) as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64;
+    let items = frame_items(timeline);
+    let floor = floor_frame_cost(&items, &frame_order(&items), opts.max_images);
+    let clean = text_tokens(timeline, opts, true, &none).unwrap_or(text);
+    let minimum = ((clean + floor) as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64;
+    phase1.max(minimum)
+}
+
+/// Seperti [`build_claude_request`], tetapi dipangkas agar perkiraan token
+/// masuk `budget_tokens` (dikurangi [`BUDGET_RESERVE`]). Urutan masuk:
+/// teks Fase 1 (transkrip dibersihkan dari kata pengisi), tempat untuk satu
+/// frame berprioritas tertinggi, teks Fase 3 (pembuka, catatan gerak dan
+/// pembicara per segmen, lalu teks layar tersebar merata), lalu frame
+/// menurut prioritas alasannya. Bila tidak semua frame muat, resolusi
+/// diturunkan satu tingkat sebelum frame dibuang, kecuali `screen_recording`.
+pub fn build_claude_request_budget(
+    timeline: &Timeline,
+    dir: &Path,
+    opts: &PackOptions,
+    budget_tokens: u64,
+) -> Result<(Value, PackStats)> {
+    validate(opts)?;
+    let available = (budget_tokens as f64 * (1.0 - BUDGET_RESERVE)).floor() as u64;
+    let items = frame_items(timeline);
+    let order = frame_order(&items);
+
+    // Teks Fase 1 dulu: wajib.
+    let base = text_tokens(timeline, opts, true, &TextChoice::none(timeline))?;
+    if base > available {
+        return Err(Error::InvalidOption(format!(
+            "anggaran {budget_tokens} token terlalu kecil: teks saja sekitar {base} token, \
+             ditambah cadangan {:.0}% untuk prompt dan jawaban; naikkan sampai minimal {} token",
+            BUDGET_RESERVE * 100.0,
+            (base as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64
+        )));
+    }
+
+    // Teks Fase 3: awalan terpanjang dari urutan prioritas yang masih
+    // menyisakan tempat untuk satu frame (biaya teks naik monoton).
+    let extras = extras(timeline);
+    let floor = floor_frame_cost(&items, &order, opts.max_images);
+    let prefix = |k: usize| {
+        let mut c = TextChoice::none(timeline);
+        for e in &extras[..k] {
+            c.add(*e);
+        }
+        c
+    };
+    let fits = |k: usize| -> Result<bool> {
+        Ok(text_tokens(timeline, opts, true, &prefix(k))? + floor <= available)
+    };
+    let (mut lo, mut hi) = (0usize, extras.len());
+    if !fits(0)? {
+        hi = 0;
+    }
+    while lo < hi {
+        let midk = (lo + hi).div_ceil(2);
+        if fits(midk)? {
+            lo = midk;
+        } else {
+            hi = midk - 1;
+        }
+    }
+    let text_choice = prefix(lo);
+    let text = text_tokens(timeline, opts, true, &text_choice)?;
+    let room = available.saturating_sub(text);
+
     let fill = |downscale: bool| -> (Vec<Choice>, usize) {
         let mut choice = vec![Choice::Drop; items.len()];
         let mut used = 0u64;
@@ -427,9 +599,10 @@ pub fn build_claude_request_budget(
         }
     };
     let kept = choice.iter().filter(|c| **c != Choice::Drop).count();
-    let (body, mut stats) = assemble(timeline, dir, opts, &choice, true)?;
+    let (body, mut stats) = assemble(timeline, dir, opts, &choice, true, &text_choice)?;
     stats.images_dropped = items.len() - kept;
     stats.budget_tokens = Some(budget_tokens);
+    stats.text_lines_dropped = extras.len() - lo;
     Ok((body, stats))
 }
 
@@ -888,6 +1061,96 @@ mod tests {
         );
         let h1 = t.iter().find(|x| x.contains("segmen 1")).unwrap();
         assert!(h1.ends_with("\nPembicara: S2, S1"), "{h1}");
+    }
+
+    /// Timeline uji dengan bidang Fase 3: kalimat kamera tiap segmen dan
+    /// banyak baris teks layar (sekitar 40 token per baris).
+    fn phase3_timeline(dir: &Path, lines_per_segment: usize) -> Timeline {
+        use crate::timeline::ScreenText;
+        let mut tl = budget_timeline(dir, 512, 288, Profile::Cinematic);
+        tl.media.persistent_text = vec!["takaloka.in".into()];
+        for (i, seg) in tl.segments.iter_mut().enumerate() {
+            seg.camera = Some("statis, lalu zoom in pelan".into());
+            seg.on_screen_text = (0..lines_per_segment)
+                .map(|k| ScreenText {
+                    t_s: seg.start_s + k as f64 * 0.1,
+                    text: format!("baris kode {i} {k} yang cukup panjang untuk dihitung sebagai teks layar uji"),
+                    bbox: [0, 0, 10, 10],
+                })
+                .collect();
+        }
+        tl
+    }
+
+    #[test]
+    fn default_budget_with_phase3_text_never_exceeds_phase1() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = phase3_timeline(dir.path(), 30);
+        let budget = phase1_equivalent_budget(&tl, &opts(100));
+        // Anggaran dihitung dari teks Fase 1 (tanpa bidang Fase 3).
+        let mut plain = tl.clone();
+        plain.media.persistent_text.clear();
+        for s in &mut plain.segments {
+            s.camera = None;
+            s.on_screen_text.clear();
+        }
+        assert_eq!(budget, phase1_equivalent_budget(&plain, &opts(100)));
+        let (_, stats) = build_claude_request_budget(&tl, dir.path(), &opts(100), budget).unwrap();
+        assert!(
+            stats.image_tokens_est + stats.text_tokens_est
+                <= (budget as f64 * (1.0 - BUDGET_RESERVE)) as u64,
+            "{stats:?}"
+        );
+        assert!(stats.text_lines_dropped > 0, "{stats:?}");
+        // Frame berprioritas tertinggi selalu ikut.
+        assert!(stats.images >= 1, "{stats:?}");
+    }
+
+    #[test]
+    fn phase3_text_is_trimmed_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = phase3_timeline(dir.path(), 30);
+        let (body, stats) = build_claude_request_budget(&tl, dir.path(), &opts(100), 1500).unwrap();
+        assert!(stats.text_lines_dropped > 0, "{stats:?}");
+        assert!(
+            stats.image_tokens_est + stats.text_tokens_est <= 1350,
+            "{stats:?}"
+        );
+        // Kalimat kamera (pendek, berprioritas) masuk sebelum teks layar.
+        let t = texts(&body);
+        assert!(t.iter().any(|x| x.contains("Kamera: statis")), "{t:?}");
+    }
+
+    #[test]
+    fn small_phase3_text_fits_without_dropping() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = phase3_timeline(dir.path(), 1);
+        let (_, stats) =
+            build_claude_request_budget(&tl, dir.path(), &opts(100), 1_000_000).unwrap();
+        assert_eq!(stats.text_lines_dropped, 0);
+    }
+
+    #[test]
+    fn phase2_timeline_json_still_packs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("frames")).unwrap();
+        image::RgbImage::from_pixel(56, 28, image::Rgb([1, 2, 3]))
+            .save(dir.path().join("frames/000000_00.jpg"))
+            .unwrap();
+        let json = r#"{"version":"0.2","media":{"file":"a.mp4","sha256":"00","duration_s":4.0,
+            "vfr":false,"width":56,"height":28,"rotation":0,"audio_tracks":0,
+            "dominant_profile":"cinematic"},
+            "segments":[{"id":0,"start_s":0.0,"end_s":4.0,"shot_id":0,"profile":"cinematic",
+            "features":{"motion":0.01,"text_density":0.1},
+            "frames":[{"t_s":0.5,"path":"frames/000000_00.jpg","w":56,"h":28,"reason":"awal_shot"}]}]}"#;
+        let tl: Timeline = serde_json::from_str(json).unwrap();
+        assert!(tl.speakers.is_empty() && tl.segments[0].camera.is_none());
+        let budget = phase1_equivalent_budget(&tl, &opts(100));
+        let (body, stats) =
+            build_claude_request_budget(&tl, dir.path(), &opts(100), budget).unwrap();
+        assert_eq!(stats.images, 1);
+        assert_eq!(stats.text_lines_dropped, 0);
+        assert!(!texts(&body).iter().any(|t| t.contains("Kamera")));
     }
 
     #[test]

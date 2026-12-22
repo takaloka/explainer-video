@@ -19,7 +19,7 @@ use vbridge_core::vad::VoiceDetector;
 #[command(
     name = "vbridge",
     version,
-    about = "Bridge video ke token (Fase 2: adaptif)"
+    about = "Bridge video ke token (Fase 3: adaptif, gerak, teks layar, pembicara)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -29,7 +29,8 @@ struct Cli {
 /// Cara memilih frame.
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Sampler {
-    /// Profil per shot dan frame sesuai jenis isi (Fase 2).
+    /// Profil per shot dan frame sesuai jenis isi (Fase 2), plus gerak kamera,
+    /// teks layar dan pembicara (Fase 3).
     Adaptive,
     /// Satu frame di tengah tiap segmen (Fase 1).
     Fixed,
@@ -115,7 +116,8 @@ enum Command {
         max_tokens: u32,
         /// Anggaran token: teks dulu, lalu frame menurut prioritas; resolusi
         /// diturunkan sebelum frame dibuang. Bawaan untuk timeline adaptive:
-        /// setara biaya Fase 1 (teks + satu frame 768 px per segmen).
+        /// setara biaya Fase 1 (teks Fase 1 + satu frame 768 px per segmen);
+        /// teks Fase 3 masuk dari anggaran ini dan dipangkas bila perlu.
         #[arg(long, conflicts_with = "no_budget")]
         budget: Option<u64>,
         /// Matikan anggaran bawaan; gambar di atas --max-images dibuang merata (Fase 1).
@@ -408,8 +410,16 @@ fn run(cli: Cli) -> Result<()> {
             let budget_note = stats
                 .budget_tokens
                 .map(|b| {
+                    let lines = if stats.text_lines_dropped > 0 {
+                        format!(
+                            ", {} catatan atau baris teks layar dibuang",
+                            stats.text_lines_dropped
+                        )
+                    } else {
+                        String::new()
+                    };
                     format!(
-                        ", anggaran {b} token{default_note}, {} gambar dikecilkan",
+                        ", anggaran {b} token{default_note}, {} gambar dikecilkan{lines}",
                         stats.images_downscaled
                     )
                 })

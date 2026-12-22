@@ -18,7 +18,7 @@
 - Proxy tetap satu decode 160 px 4 fps yang dialirkan; gerak dihitung di callback yang sama.
 - Tidak ada unduhan saat build atau tes. Tes model asli hanya jalan bila variabel lingkungan diisi: `VBRIDGE_OCR_DET`, `VBRIDGE_OCR_REC` (ocrs), `VBRIDGE_ORT_LIB` + `VBRIDGE_SPEAKER_MODEL` (CAM++).
 - Konvensi arah: vektor konten (dx, dy) piksel proxy per pasang frame; kamera geser ke kanan = konten bergerak ke kiri (dx < 0); tilt ke atas = konten turun (dy > 0); zoom in = skala > 1.
-- Anggaran bawaan `pack` untuk timeline adaptive tetap setara biaya Fase 1 yang dihitung dari teks Fase 1 (tanpa bidang Fase 3) ditambah satu frame 768 px per segmen; bila teks Fase 3 sendiri tidak muat, anggaran dinaikkan secukupnya untuk teks (tidak pernah gagal tanpa `--budget`).
+- Anggaran bawaan `pack` untuk timeline adaptive tetap setara biaya Fase 1 yang dihitung dari teks Fase 1 (tanpa bidang Fase 3) ditambah satu frame 768 px per segmen. Teks Fase 3 masuk dari anggaran itu dan dipangkas (pembuka, catatan gerak/pembicara, lalu teks layar tersebar merata) setelah menyisakan tempat untuk satu frame berprioritas tertinggi; anggaran bawaan paling sedikit teks Fase 1 + frame itu (tidak pernah gagal tanpa `--budget`).
 
 ## Review Focus
 
@@ -87,13 +87,13 @@ Frame kandidat dibaca dari JPEG yang sudah diambil; bila sisi panjangnya < 1024,
 
 **Files:** Create `crates/vbridge-core/src/fbank.rs` (FFT radix-2 sendiri, fbank Kaldi 80 mel: 25 ms/10 ms, Povey… sesuai opsi: jendela `hamming` untuk WeSpeaker, praemfasis 0,97, buang DC, snip edges, log daya, mel 20 Hz..8 kHz), `crates/vbridge-core/src/diarize.rs`.
 
-**Interfaces:** `pub fn fbank(samples: &[f32], opts: &FbankOpts) -> Vec<[f32; 80]>`, `pub fn mfcc_from_fbank(…) -> Vec<[f32; 20]>`; `pub trait SpeakerEmbedder: Send + Sync { fn embed(&self, pcm16k: &[f32]) -> Result<Vec<f32>>; fn threshold(&self) -> f32; }`; `pub struct MfccEmbedder`; `pub struct Turn { pub start_s: f64, pub end_s: f64, pub speaker: usize }`; `pub fn diarize(pcm: &[f32], spans: &[SpeechSpan], emb: &dyn SpeakerEmbedder, num_speakers: Option<usize>) -> Result<Vec<Turn>>` (jendela 1,5 s langkah 0,75 s di dalam rentang ucapan, AHC rerata kosinus, cluster < 1,5 s total digabung ke terdekat, label urut kemunculan); `pub fn label_transcript(…)`; `pub fn speaker_summary(…)`.
+**Interfaces:** `pub fn fbank(samples: &[f32], opts: &FbankOpts) -> Vec<[f32; 80]>`, `pub fn mfcc_from_fbank(…) -> Vec<[f32; 20]>`; `pub trait SpeakerEmbedder: Send + Sync { fn embed(&self, pcm16k: &[f32]) -> Result<Vec<f32>>; fn threshold(&self) -> f32; }`; `pub struct MfccEmbedder`; `pub struct Turn { pub start_s: f64, pub end_s: f64, pub speaker: usize }`; `pub fn diarize(pcm: &[f32], spans: &[SpeechSpan], emb: &dyn SpeakerEmbedder, num_speakers: Option<usize>) -> Result<Vec<Turn>>` (jendela 1,5 s langkah 0,75 s di dalam rentang ucapan, AHC rerata kosinus, cluster < 1 s total digabung ke terdekat (diubah dari 1,5 s saat implementasi), label urut kemunculan); `pub fn label_transcript(…)`; `pub fn speaker_summary(…)`.
 
 Tes: `fft_matches_dft`, `fbank_matches_kaldi_reference` (fixture `tests/data/fbank_ref.json` dari `kaldi-native-fbank` untuk sinyal chirp deterministik, toleransi 1e-2), `two_flite_voices_are_two_speakers` (kal dan slt bergantian, akurasi waktu ≥ 85%), `single_voice_is_one_speaker`, `num_speakers_forces_count`, `labels_follow_first_appearance`.
 
 ### Task 8: Embedding CAM++ (fitur `onnx`)
 
-**Files:** `crates/vbridge-core/src/speaker_onnx.rs`. `OnnxSpeakerEmbedder::new(model: &Path)`: fbank hamming dari sampel ×32768, CMN, masukan `feats [1,T,80]`, keluaran `embs [1,512]`. Tes (`onnx_it.rs`): `cam_embedding_matches_python` (kosinus ≥ 0,99 terhadap embedding onnxruntime Python untuk satu ucapan flite yang sama), `cam_separates_two_male_voices` (awb vs rms).
+**Files:** `crates/vbridge-core/src/speaker_onnx.rs`. `CamEmbedder::new(model: &Path)`: fbank hamming dari sampel ×32768, CMN, masukan `feats [1,T,80]`, keluaran `embs [1,512]`. Tes (`onnx_it.rs`): `cam_embedding_matches_python` (kosinus ≥ 0,99 terhadap embedding onnxruntime Python untuk satu ucapan flite yang sama), `cam_separates_two_male_voices` (awb vs rms).
 
 ### Task 9: Pembicara masuk pipeline
 
