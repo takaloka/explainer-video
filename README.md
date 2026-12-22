@@ -48,7 +48,7 @@ cargo build --release --features onnx
 # Dengan OCR teks layar (Rust 1.94+)
 cargo build --release --features ocr
 
-# Semuanya
+# Semuanya (CPU)
 cargo build --release --features whisper,onnx,ocr
 ```
 
@@ -104,7 +104,9 @@ Opsi `analyze`:
 | `--scene-threshold` | 10 | Ambang `scdet` 0 sampai 100; makin kecil makin peka terhadap potongan |
 | `--max-segment` | 30 | Shot yang lebih panjang dipecah menjadi segmen sama panjang, masing-masing paling lama sekian detik |
 
-Opsi `pack`: `--max-images` (bawaan 100), `--max-tokens` (bawaan 4096), `--prompt`, `--budget`, `--no-budget`.
+Opsi `pack`: `--max-images` (bawaan 100), `--max-tokens` (bawaan 4096), `--prompt`, `--budget`, `--no-budget`; Fase 4: `--target claude|gemini`, `--video-uri`, `--video-mime`, `--low-res`, `--stage full|overview|detail`, `--ranges`, `--ranges-from`.
+
+Opsi `analyze` Fase 4: `--cache-dir`, `--no-cache`, `--gpu`, `--hwaccel`, `--onnx-device`, `--whisper-cpu`.
 
 Anggaran bawaan: untuk timeline mode adaptive, `pack` tanpa `--budget` memakai anggaran **setara biaya Fase 1** video itu, yaitu teks Fase 1 (rentang waktu dan transkrip, tanpa catatan Fase 3) ditambah satu frame per segmen pada sisi panjang 768 px (ukuran bawaan Fase 1), ditambah cadangan 10%. Catatan Fase 3 (gerak, pembicara, teks layar) masuk dari anggaran ini, tidak ditambahkan di atasnya. Jadi token per menit tidak pernah lebih tinggi dari Fase 1 (kecuali video yang bahkan satu frame pun tidak muat: anggaran paling sedikit teks Fase 1 ditambah satu frame), tetapi isinya frame yang dipilih menurut profil; sebagian dikecilkan agar muat lebih banyak frame. Anggaran ikut panjang video, jadi tidak ada satu angka yang terlalu kecil untuk video panjang atau terlalu besar untuk klip pendek. Beri `--budget <token>` untuk anggaran lain, atau `--no-budget` untuk perilaku Fase 1 (gambar di atas `--max-images` dibuang merata). Timeline Fase 1 (`--sampler fixed`) tetap dikemas seperti dulu kecuali `--budget` diberikan.
 
@@ -238,7 +240,7 @@ vbridge analyze video.mp4 -o hasil/ --cache-dir cache/    # folder lain
 vbridge analyze video.mp4 -o hasil/ --no-cache            # tanpa cache
 ```
 
-Keluaran mencetak `Cache: N hasil dipakai ulang, M dihitung`. File cache yang rusak dihitung ulang; cache yang tidak bisa ditulis tidak menggagalkan analisis. Mesin tanpa id cache (misalnya transcriber buatan sendiri lewat pustaka yang tidak mengisi `cache_id`) selalu dihitung ulang. Folder cache boleh dihapus kapan saja. Pada 14 video uji (mode adaptive dengan Whisper base, Silero, wajah dan pembeda pembicara, CPU 4 inti), analisis yang mengisi cache memakan 121 s total dan analisis kedua 26 s; timeline keduanya identik dengan analisis tanpa cache.
+Keluaran mencetak `Cache: N hasil dipakai ulang, M dihitung`. File cache yang rusak dihitung ulang; cache yang tidak bisa ditulis tidak menggagalkan analisis. Id cache tidak memuat perangkat (GPU atau CPU) dan versi whisper.cpp atau ONNX Runtime; hasil yang dihitung di CPU dipakai ulang di GPU dan sebaliknya, jadi hapus folder cache setelah mengganti versi pustaka itu. Mesin tanpa id cache (misalnya transcriber buatan sendiri lewat pustaka yang tidak mengisi `cache_id`) selalu dihitung ulang. Folder cache boleh dihapus kapan saja. Pada 14 video uji (mode adaptive dengan Whisper base, Silero, wajah dan pembeda pembicara, CPU 4 inti), analisis yang mengisi cache memakan 121 s total dan analisis kedua 26 s; timeline keduanya identik dengan analisis tanpa cache.
 
 ### GPU
 
@@ -324,18 +326,30 @@ Model dimuat sekali saat server mulai. Job dianalisis satu per satu di latar bel
 
 ### Gerbang 4: video 1 jam
 
-GERBANG4
+Dokumen arsitektur menulis Gerbang 4 sebagai "video 1 jam selesai dalam target waktu" tanpa angka. Target yang dipakai di sini: **analisis video 1 jam selesai dalam 15 menit (0,25 kali durasi) di CPU 4 inti tanpa GPU, dengan Whisper base**.
+
+Video uji: 60 menit, 1280x720 30 fps H.264 dengan audio AAC, berupa gabungan 11 video uji asli (8 menit 15 detik) yang diulang. Bagian berucapnya hanya sekitar 8%, jadi transkripsi lebih ringan daripada rekaman rapat satu jam penuh.
+
+| Analisis (mode adaptive, CPU 4 inti) | Waktu | Hasil |
+|---|---|---|
+| Tanpa model (VAD energi, tanpa Whisper) | 186 s (3,1 menit) | 263 segmen, 695 frame |
+| Whisper base, Silero, wajah, pembeda pembicara, cache kosong | 490 s (8,2 menit) | 263 segmen, 702 frame, 52 potongan ucapan, 211 hasil modul masuk cache |
+| Sama, cache terisi | 56 s | Timeline identik byte per byte |
+
+Gerbang 4 lolos untuk target di atas. Untuk video satu jam yang penuh ucapan atau model Whisper `small`, transkripsi di CPU bisa beberapa kali lebih lama; pakai build `whisper-cuda` atau `whisper-metal`. Sisa waktu terbesar di luar Whisper adalah dua decode penuh (proxy dan `scdet`, kini bersamaan) dan pengambilan frame wajah dengan seek per shot.
 
 ## Tes
 
 ```bash
-cargo test --workspace                                                # 332 tes (203 dari Fase 1 dan 2, 48 dari kalibrasi)
-cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 343 tes (tes model asli jalan bila variabel di bawah diisi)
-cargo test --workspace --features vbridge-core/ocr,vbridge-cli/ocr    # 336 tes
-cargo test --workspace --all-features                                 # 352 tes
-cargo clippy --all-targets -- -D warnings
+cargo test --workspace                                                # 388 tes (332 sampai kalibrasi, 56 dari Fase 4)
+cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 400 tes (tes model asli jalan bila variabel di bawah diisi)
+cargo test --workspace --features vbridge-core/ocr,vbridge-cli/ocr    # 392 tes
+cargo test --workspace --features vbridge-cli/whisper,vbridge-cli/onnx,vbridge-cli/ocr  # 409 tes
+cargo clippy --workspace --all-targets --features vbridge-cli/whisper,vbridge-cli/onnx,vbridge-cli/ocr -- -D warnings
 cargo fmt --all --check
 ```
+
+`--all-features` tidak bisa dipakai lagi karena ikut menyalakan fitur Whisper GPU yang butuh CUDA Toolkit, Metal atau Vulkan SDK. Tes Fase 4 memakai server HTTP palsu lokal untuk `send`, `ask` dan Gemini, menjalankan `vbridge serve` sungguhan di port acak, dan membandingkan timeline dengan dan tanpa cache.
 
 Tes membuat sendiri video uji kecil dengan sumber `lavfi` FFmpeg (tiga adegan, tanpa audio, audio hening, audio terlambat 1 detik, video 2 detik dengan audio 6 detik, rotasi ponsel, piksel anamorfik, MPEG-TS dengan offset waktu, VFR, WebM tanpa durasi, satu shot 65 detik; Fase 2 menambah ucapan sintetis `flite`, akor sinus, derau putih, halaman teks `drawtext` yang berganti, kamera menggeser, teks promo yang bergerak, dan video 1 fps; Fase 3 menambah tekstur diam, geser dan zoom dengan arah yang diketahui, teks bawah layar dan watermark, serta dua suara `flite` bergantian, satu suara, dan dua suara pria). Tidak ada media yang diunduh. Filterbank dicek terhadap keluaran `kaldi-native-fbank` dan embedding CAM++ terhadap onnxruntime Python; angka acuannya disimpan di `crates/vbridge-core/tests/data/`.
 
