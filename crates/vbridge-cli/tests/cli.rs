@@ -602,9 +602,12 @@ fn unknown_hwaccel_and_onnx_device_are_rejected() {
 /// Server HTTP palsu: menjawab `responses` berurutan (status, badan JSON),
 /// satu per koneksi, dan mengembalikan permintaan yang diterima (baris awal,
 /// header huruf kecil, badan).
+/// Permintaan yang diterima: baris awal, header (nama huruf kecil), badan.
+pub type Request = (String, Vec<(String, String)>, Vec<u8>);
+
 pub struct FakeApi {
     pub url: String,
-    handle: std::thread::JoinHandle<Vec<(String, Vec<(String, String)>, Vec<u8>)>>,
+    handle: std::thread::JoinHandle<Vec<Request>>,
 }
 
 impl FakeApi {
@@ -651,7 +654,7 @@ impl FakeApi {
         Self { url, handle }
     }
 
-    pub fn requests(self) -> Vec<(String, Vec<(String, String)>, Vec<u8>)> {
+    pub fn requests(self) -> Vec<Request> {
         self.handle.join().unwrap()
     }
 }
