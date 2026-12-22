@@ -1,6 +1,6 @@
 //! CLI `vbridge`: ubah video menjadi timeline.json dan payload model.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
@@ -242,10 +242,7 @@ fn load_ocr(
     }
 }
 
-fn load_ocrs(
-    det: &PathBuf,
-    rec: &PathBuf,
-) -> Result<Option<Box<dyn vbridge_core::ocr::TextReader>>> {
+fn load_ocrs(det: &Path, rec: &Path) -> Result<Option<Box<dyn vbridge_core::ocr::TextReader>>> {
     #[cfg(feature = "ocr")]
     {
         for m in [det, rec] {
@@ -269,8 +266,8 @@ fn load_ocrs(
 }
 
 fn load_ppocr(
-    det: &PathBuf,
-    rec: &PathBuf,
+    det: &Path,
+    rec: &Path,
     onnxruntime: Option<&PathBuf>,
 ) -> Result<Option<Box<dyn vbridge_core::ocr::TextReader>>> {
     #[cfg(feature = "onnx")]
