@@ -22,11 +22,28 @@ pub trait Transcriber: Send + Sync {
     fn transcribe(&self, pcm16k: &[f32]) -> Result<Vec<TranscriptSegment>>;
 }
 
+/// Apakah teks hanya tag suara Whisper (`[Music]`, `(laughs)`, `♪`), bukan ucapan.
+fn only_sound_tags(text: &str) -> bool {
+    let mut depth = 0i32;
+    for c in text.chars() {
+        match c {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = (depth - 1).max(0),
+            c if depth == 0 && c.is_alphanumeric() => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Ubah satu segmen Whisper (cap waktu centidetik) menjadi [`TranscriptSegment`].
-/// Teks kosong atau hanya spasi dibuang.
+/// Penanda pergantian pembicara `>>` dibuang; teks kosong atau yang hanya
+/// tag suara (`[Music]`, `(whimpering)`, `♪`) dibuang karena bukan ucapan.
 pub fn segment_from_centis(t0: i64, t1: i64, text: &str) -> Option<TranscriptSegment> {
-    let text = text.trim();
-    if text.is_empty() {
+    let cleaned = text.replace(">>", " ");
+    let text = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = text.as_str();
+    if text.is_empty() || only_sound_tags(text) {
         return None;
     }
     let start_s = t0 as f64 / 100.0;
@@ -95,6 +112,31 @@ mod tests {
     #[test]
     fn blank_segments_are_dropped() {
         assert!(segment_from_centis(0, 100, "   ").is_none());
+    }
+
+    #[test]
+    fn sound_tags_are_not_speech() {
+        // Whisper asli pada musik Big Buck Bunny dan iklan Chrome.
+        for t in [
+            "[Music]",
+            " [Squeak] ",
+            "(whimpering)",
+            "[MUSIC PLAYING]",
+            "♪",
+            "♪♪",
+            "[Music] (laughs)",
+        ] {
+            assert!(segment_from_centis(0, 100, t).is_none(), "{t:?}");
+        }
+        assert!(segment_from_centis(0, 100, "[Music] Halo semua").is_some());
+    }
+
+    #[test]
+    fn speaker_turn_marker_is_removed() {
+        // Whisper menandai pergantian pembicara dengan ">>" (rekaman rapat asli).
+        let s = segment_from_centis(0, 684, " >> Hello.").unwrap();
+        assert_eq!(s.text, "Hello.");
+        assert!(segment_from_centis(0, 100, ">>").is_none());
     }
 
     #[test]

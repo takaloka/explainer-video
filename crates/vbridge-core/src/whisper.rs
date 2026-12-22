@@ -41,10 +41,23 @@ impl WhisperTranscriber {
     }
 }
 
+/// Lebar beam decoding.
+pub const BEAM_SIZE: i32 = 5;
+
+/// Cara decoding: beam search [`BEAM_SIZE`] seperti bawaan CLI whisper.cpp.
+/// Greedy pada rekaman rapat asli terjebak mengulang satu kalimat dengan cap
+/// waktu tiap 1 s.
+pub fn sampling_strategy() -> SamplingStrategy {
+    SamplingStrategy::BeamSearch {
+        beam_size: BEAM_SIZE,
+        patience: -1.0,
+    }
+}
+
 impl Transcriber for WhisperTranscriber {
     fn transcribe(&self, pcm16k: &[f32]) -> Result<Vec<TranscriptSegment>> {
         let mut state = self.ctx.create_state().map_err(err)?;
-        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        let mut params = FullParams::new(sampling_strategy());
         params.set_language(Some(self.language.as_deref().unwrap_or("auto")));
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         params.set_n_threads(threads.min(8) as i32);
@@ -70,6 +83,16 @@ impl Transcriber for WhisperTranscriber {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoding_is_beam_search_of_five() {
+        // Greedy pada rekaman rapat asli mengulang satu kalimat 9 kali dengan
+        // cap waktu tiap 1 s; beam 5 (bawaan CLI whisper.cpp) tidak.
+        assert!(matches!(
+            sampling_strategy(),
+            SamplingStrategy::BeamSearch { beam_size: 5, .. }
+        ));
+    }
 
     #[test]
     fn missing_model_is_not_found() {
