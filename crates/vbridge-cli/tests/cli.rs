@@ -1044,3 +1044,222 @@ fn ask_short_video_is_one_request() {
     );
     assert_eq!(api.requests().len(), 1);
 }
+
+/// Server `vbridge serve` di port acak; dihentikan saat dibuang.
+struct Served {
+    child: std::process::Child,
+    base: String,
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn serve(data: &std::path::Path, extra: &[&str]) -> Served {
+    use std::io::BufRead;
+    let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("vbridge"))
+        .args(["serve", "--addr", "127.0.0.1:0", "--no-cache", "--data-dir"])
+        .arg(data)
+        .args(extra)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let base = line.trim().rsplit(' ').next().unwrap().to_string();
+    assert!(base.starts_with("http://127.0.0.1:"), "{line}");
+    Served { child, base }
+}
+
+/// Permintaan HTTP/1.1 sederhana; kembalikan status dan badan.
+fn http(method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, Vec<u8>) {
+    use std::io::{Read, Write};
+    let rest = url.strip_prefix("http://").unwrap();
+    let (host, path) = rest
+        .split_once('/')
+        .map(|(h, p)| (h, format!("/{p}")))
+        .unwrap();
+    let mut s = std::net::TcpStream::connect(host).unwrap();
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    let has_len = headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("content-length"));
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if !has_len {
+        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    req.push_str("\r\n");
+    s.write_all(req.as_bytes()).unwrap();
+    let _ = s.write_all(body);
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf);
+    let split = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&buf[..split]).to_string();
+    let status: u16 = head.split(' ').nth(1).unwrap().parse().unwrap();
+    let mut body = buf[split + 4..].to_vec();
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        body = dechunk(&body);
+    }
+    (status, body)
+}
+
+fn dechunk(mut b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let nl = b.windows(2).position(|w| w == b"\r\n").unwrap();
+        let n = usize::from_str_radix(std::str::from_utf8(&b[..nl]).unwrap().trim(), 16).unwrap();
+        if n == 0 {
+            return out;
+        }
+        out.extend_from_slice(&b[nl + 2..nl + 2 + n]);
+        b = &b[nl + 4 + n..];
+    }
+}
+
+fn json_of(b: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(b).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(b)))
+}
+
+fn wait_done(base: &str, id: &str, auth: &[(&str, &str)]) -> serde_json::Value {
+    for _ in 0..600 {
+        let (_, b) = http("GET", &format!("{base}/v1/jobs/{id}"), auth, b"");
+        let v = json_of(&b);
+        if v["status"] == "done" || v["status"] == "failed" {
+            return v;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("job {id} tidak selesai");
+}
+
+#[test]
+fn http_server_upload_analyze_and_pack() {
+    let data = tempfile::tempdir().unwrap();
+    let srv = serve(data.path(), &["--token", "rahasia"]);
+    let auth = [("Authorization", "Bearer rahasia")];
+    let base = &srv.base;
+
+    let (st, _) = http("GET", &format!("{base}/health"), &[], b"");
+    assert_eq!(st, 200);
+    let video = std::fs::read(fixture("three_scenes.mp4")).unwrap();
+    let (st, _) = http("POST", &format!("{base}/v1/jobs?name=a.mp4"), &[], &video);
+    assert_eq!(st, 401);
+    let (st, _) = http(
+        "POST",
+        &format!("{base}/v1/jobs"),
+        &[("Authorization", "Bearer salah")],
+        &video,
+    );
+    assert_eq!(st, 401);
+
+    let (st, b) = http(
+        "POST",
+        &format!("{base}/v1/jobs?name=tiga%20adegan.mp4"),
+        &auth,
+        &video,
+    );
+    assert_eq!(st, 202, "{}", String::from_utf8_lossy(&b));
+    let id = json_of(&b)["id"].as_str().unwrap().to_string();
+    let job = wait_done(base, &id, &auth);
+    assert_eq!(job["status"], "done", "{job}");
+    assert_eq!(job["name"], "tiga adegan.mp4");
+    assert_eq!(job["summary"]["segments"], 3);
+
+    let (st, b) = http("GET", &format!("{base}/v1/jobs/{id}/timeline"), &auth, b"");
+    assert_eq!(st, 200);
+    let tl = json_of(&b);
+    let frame = tl["segments"][0]["frames"][0]["path"].as_str().unwrap();
+    let name = frame.strip_prefix("frames/").unwrap();
+    let (st, b) = http(
+        "GET",
+        &format!("{base}/v1/jobs/{id}/frames/{name}"),
+        &auth,
+        b"",
+    );
+    assert_eq!(st, 200);
+    assert!(b.starts_with(&[0xFF, 0xD8, 0xFF]));
+    for bad in ["..%2Ftimeline.json", "../timeline.json", "timeline.json"] {
+        let (st, _) = http(
+            "GET",
+            &format!("{base}/v1/jobs/{id}/frames/{bad}"),
+            &auth,
+            b"",
+        );
+        assert_eq!(st, 404, "{bad}");
+    }
+
+    let (st, b) = http(
+        "POST",
+        &format!("{base}/v1/jobs/{id}/pack"),
+        &auth,
+        br#"{"model": "m", "prompt": "Apa isinya?"}"#,
+    );
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    assert_eq!(json_of(&b)["model"], "m");
+    let (st, b) = http(
+        "POST",
+        &format!("{base}/v1/jobs/{id}/pack"),
+        &auth,
+        br#"{"model": "g", "target": "gemini"}"#,
+    );
+    assert_eq!(st, 200);
+    assert!(json_of(&b)["contents"].is_array());
+    let (st, b) = http(
+        "POST",
+        &format!("{base}/v1/jobs/{id}/pack"),
+        &auth,
+        br#"{"prompt": "x"}"#,
+    );
+    assert_eq!(st, 400);
+    assert!(String::from_utf8_lossy(&b).contains("model"));
+
+    let (st, b) = http("GET", &format!("{base}/v1/jobs"), &auth, b"");
+    assert_eq!(st, 200);
+    assert_eq!(json_of(&b)["jobs"].as_array().unwrap().len(), 1);
+    let (st, _) = http("DELETE", &format!("{base}/v1/jobs/{id}"), &auth, b"");
+    assert_eq!(st, 200);
+    let (st, _) = http("GET", &format!("{base}/v1/jobs/{id}"), &auth, b"");
+    assert_eq!(st, 404);
+    assert!(!data.path().join("jobs").join(&id).exists());
+}
+
+#[test]
+fn http_server_rejects_big_empty_and_broken_uploads() {
+    let data = tempfile::tempdir().unwrap();
+    let srv = serve(data.path(), &["--max-upload-mb", "1"]);
+    let base = &srv.base;
+    let (st, _) = http(
+        "POST",
+        &format!("{base}/v1/jobs"),
+        &[("Content-Length", "5000000")],
+        b"",
+    );
+    assert_eq!(st, 413);
+    let (st, _) = http("POST", &format!("{base}/v1/jobs"), &[], b"");
+    assert_eq!(st, 400);
+    let (st, b) = http(
+        "POST",
+        &format!("{base}/v1/jobs?name=x.mp4"),
+        &[],
+        b"bukan video sama sekali",
+    );
+    assert_eq!(st, 202);
+    let id = json_of(&b)["id"].as_str().unwrap().to_string();
+    let job = wait_done(base, &id, &[]);
+    assert_eq!(job["status"], "failed");
+    assert!(job["error"].as_str().unwrap().len() > 3, "{job}");
+    let (st, _) = http("GET", &format!("{base}/v1/jobs/{id}/timeline"), &[], b"");
+    assert_eq!(st, 409);
+    let (st, _) = http("GET", &format!("{base}/v1/jobs/zzz"), &[], b"");
+    assert_eq!(st, 404);
+}

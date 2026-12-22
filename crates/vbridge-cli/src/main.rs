@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod client;
+mod server;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -181,6 +182,25 @@ enum Command {
         /// Simpan jawaban mentah (JSON) ke file ini.
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Server HTTP: POST /v1/jobs (unggah video), GET /v1/jobs/<id>,
+    /// /timeline, /frames/<nama>, POST /v1/jobs/<id>/pack, DELETE /v1/jobs/<id>.
+    Serve {
+        /// Alamat dengar. Bawaan hanya komputer ini.
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        addr: String,
+        /// Folder unggahan dan hasil analisis.
+        #[arg(long)]
+        data_dir: PathBuf,
+        /// Token wajib di header `Authorization: Bearer <token>` untuk /v1/.
+        /// Tanpa ini dipakai variabel VBRIDGE_TOKEN bila ada.
+        #[arg(long)]
+        token: Option<String>,
+        /// Ukuran unggahan paling besar dalam MB.
+        #[arg(long, default_value_t = 2048)]
+        max_upload_mb: u64,
+        #[command(flatten)]
+        args: AnalyzeArgs,
     },
     /// Tanya model tentang video yang sudah dianalisis: susun payload, kirim,
     /// cetak jawaban. Video lebih dari 20 menit memakai dua tahap (ringkasan per
@@ -921,6 +941,37 @@ fn run(cli: Cli) -> Result<()> {
             };
             let (answer, _) = c.send(&serde_json::to_vec(&final_body)?)?;
             print_answer(&answer);
+        }
+        Command::Serve {
+            addr,
+            data_dir,
+            token,
+            max_upload_mb,
+            args,
+        } => {
+            let token = token.or_else(|| {
+                std::env::var("VBRIDGE_TOKEN")
+                    .ok()
+                    .filter(|t| !t.trim().is_empty())
+            });
+            let local = addr.starts_with("127.")
+                || addr.starts_with("localhost")
+                || addr.starts_with("[::1]");
+            if !local && token.is_none() {
+                eprintln!(
+                    "Peringatan: server terbuka di {addr} tanpa --token; siapa pun di jaringan bisa mengunggah dan membaca hasil."
+                );
+            }
+            let prepared = prepare(&args)?;
+            server::serve(
+                server::Config {
+                    addr,
+                    data_dir,
+                    token,
+                    max_upload: max_upload_mb.saturating_mul(1024 * 1024),
+                },
+                prepared,
+            )?;
         }
         Command::Send {
             payload,

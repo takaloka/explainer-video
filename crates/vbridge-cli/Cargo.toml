@@ -25,6 +25,7 @@ vbridge-core = { path = "../vbridge-core" }
 clap.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
+tiny_http = "0.12"
 ureq = { version = "3.6", default-features = false, features = ["rustls", "gzip"] }
 
 [dev-dependencies]
