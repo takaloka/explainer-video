@@ -25,7 +25,7 @@ Fase 3 menambah, juga di mode `adaptive` (timeline versi 0.3):
 
 - Rust 1.88 atau lebih baru (dikembangkan dengan 1.97).
 - FFmpeg dan ffprobe di `PATH` (diuji dengan FFmpeg 6.1).
-- Hanya untuk transkripsi: CMake dan compiler C/C++ (whisper.cpp dibangun otomatis oleh crate `whisper-rs`), plus file model Whisper format ggml, misalnya `ggml-base.bin` atau `ggml-small.bin`. File model diunduh terpisah dan tidak ikut di repositori.
+- Hanya untuk transkripsi: CMake dan compiler C/C++ (whisper.cpp dibangun otomatis oleh crate `whisper-rs`), plus file model Whisper format ggml, misalnya `ggml-base.bin` atau `ggml-small.bin` dari `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin` (unduhannya dialihkan ke CDN Hugging Face `*.hf.co`; diuji dengan `ggml-small.bin` sha256 `1be3a9b2…87b` dan `ggml-base.bin` sha256 `60ed5bc3…efe`). Pakai model multibahasa (tanpa `.en`) untuk bahasa Indonesia. File model diunduh terpisah dan tidak ikut di repositori.
 - Hanya untuk OCR PP-OCR (fitur `onnx`): ONNX Runtime seperti di bawah, plus `ch_PP-OCRv3_det_infer.onnx` dan `ch_PP-OCRv3_rec_infer.onnx`. Keduanya konversi ONNX dari PaddleOCR (Apache-2.0) oleh RapidAI, diambil dari paket PyPI `rapidocr_onnxruntime` (folder `rapidocr_onnxruntime/models/` di dalam wheel). Kamus huruf dibaca dari metadata model.
 - Hanya untuk OCR ocrs (fitur `ocr`): Rust 1.94 atau lebih baru (syarat crate `rten`), plus file model ocrs `text-detection.onnx` dan `text-recognition.onnx` dari bucket ocrs-models (`https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx`, lalu `text-recognition.onnx`). Tidak butuh pustaka native. ocrs hanya membaca huruf Latin.
 - Hanya untuk CAM++ (fitur `onnx`): `wespeaker_en_voxceleb_CAM++.onnx` (model WeSpeaker; salinan ONNX-nya ada di rilis v0.1.0 repositori thewh1teagle/pyannote-rs). Tanpa model ini `--diarize` memakai MFCC.
@@ -111,7 +111,7 @@ Cara kerja anggaran:
 1. 10% anggaran disisihkan; sisanya untuk isi permintaan (teks dan gambar). Anggaran ini hanya untuk masukan: jawaban model diatur `--max-tokens` dan tidak ikut dihitung, jadi bila anggaran dipakai sebagai batas konteks, kurangi dulu dengan `--max-tokens`.
 2. Teks Fase 1 masuk dulu; transkrip dibersihkan dari kata pengisi (eh, em, ehm, emm, hmm, uh, um, umm, eee) dan kata yang terulang langsung. Bila teks ini saja tidak muat, `pack` gagal dan menyebut anggaran minimal.
 3. Lalu teks Fase 3, setelah menyisakan tempat untuk satu frame berprioritas tertinggi: pembicara dan teks yang selalu tampil di pembuka, catatan Kamera/Gerak objek/Pembicara per segmen, lalu baris teks layar: frame tersebar dalam waktu (berulang kali yang paling jauh dari frame yang sudah masuk, jadi momen yang terpencil masuk sebelum deretan yang rapat), dari tiap frame 3 baris teratas dulu (perintah terminal dan keluarannya tetap bersama), lalu 3 berikutnya. Yang tidak muat dibuang dan dihitung di keluaran (`N catatan atau baris teks layar dibuang`).
-4. Frame masuk menurut prioritas alasannya: `awal_shot` (juga frame pertama tiap shot, apa pun alasannya, supaya shot pendek tidak kalah) > `perubahan_visual`, `puncak_objek` > `puncak_gerak`, `tengah_shot`, `akhir_shot`, `tengah_segmen`, `akhir_video` > `interval_*`; di dalam satu prioritas, frame dipilih tersebar merata dalam waktu.
+4. Frame masuk menurut prioritas alasannya (di dalam satu prioritas, berulang kali frame yang paling jauh dalam waktu dari semua frame yang sudah masuk): `awal_shot` (juga frame pertama tiap shot, apa pun alasannya, supaya shot pendek tidak kalah) > `perubahan_visual`, `puncak_objek` > `puncak_gerak`, `tengah_shot`, `akhir_shot`, `tengah_segmen`, `akhir_video` > `interval_*`.
 5. Bila tidak semua muat, frame berprioritas terendah diturunkan satu tingkat resolusi (1280, 1024, 768, 512) lebih dulu, baru frame dibuang. Frame `screen_recording` langsung turun ke 768 px dan tidak lebih kecil (teksnya juga masuk sebagai baris OCR; pembaca buta masih membaca teks terminal 768 px).
 
 `vbridge` tidak mengirim apa pun ke internet. Untuk mengirim payload, pakai kredensial Anthropic Anda sendiri, misalnya:
@@ -217,17 +217,18 @@ Aturan:
 - Bila audio lebih panjang dari video (misalnya podcast dengan gambar singkat), timeline tetap mencakup seluruh durasi; segmen setelah video berakhir memakai frame terakhir video dengan `reason` `akhir_video`.
 - Bidang yang kosong dihapus, bukan diisi `null`.
 - Potongan adegan: skor `scdet` ≥ `--scene-threshold` (bawaan 10), atau skor ≥ 5 yang setidaknya 3 kali skor tertinggi frame lain dalam 1 detik (potongan antar klip yang komposisinya mirip; gulir layar dan gerak cepat yang skornya tinggi berturut-turut tidak terhitung). Dissolve dan transisi bertahap terdeteksi dari proxy: frame tengah yang mendekati campuran linear frame 2 sampai 4 langkah sebelum dan sesudahnya (sisa ≤ 0,4 kali perbedaan keduanya, selisih ≥ 0,06), sementara frame di luar jendela itu tidak berubah banyak dan kedua ujungnya tidak mirip (korelasi ≤ 0,4). Potongan bertahap yang kurang dari 1 s dari potongan biasa digabung. Segmen yang dibuka dissolve diberi `"transition": "dissolve"`; pasang frame proxy dalam 1 s dari pusat dissolve tidak dipakai untuk gerak kamera, dan frame `akhir_shot` diambil 1 s sebelum batas.
-- Transkrip masuk ke segmen yang memuat titik tengah potongan ucapannya.
+- Transkrip masuk ke segmen yang memuat titik tengah potongan ucapannya. Whisper memakai beam search 5 (seperti CLI whisper.cpp): decoding greedy pada rekaman rapat asli mengulang satu kalimat 9 kali dengan cap waktu tiap 1 s. Penanda pergantian pembicara `>>` dibuang, dan potongan yang hanya tag suara (`[Music]`, `(whimpering)`, `♪`) atau gumaman (`Hmm-hmm`) tidak masuk transkrip.
+- Frame kosong (kepadatan tepi proxy < 0,005, misalnya terminal yang baru berisi kursor) mengalah pada frame berisi di shot yang sama; shot yang seluruhnya kosong tetap mendapat frame.
 - Audio yang hening total (puncak di bawah -60 dBFS) tidak dikirim ke Whisper, supaya Whisper tidak mengarang teks.
 - Mode adaptive dengan `--vad-model`: bila Silero tidak menemukan ucapan, Whisper juga dilewati. VAD energi saja tidak pernah membatalkan Whisper, karena bisa keliru pada ucapan di atas musik yang keras.
 
 ## Tes
 
 ```bash
-cargo test --workspace                                                # 326 tes (203 dari Fase 1 dan 2, 42 dari kalibrasi)
-cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 337 tes (tes model asli jalan bila variabel di bawah diisi)
-cargo test --workspace --features vbridge-core/ocr,vbridge-cli/ocr    # 330 tes
-cargo test --workspace --all-features                                 # 344 tes
+cargo test --workspace                                                # 331 tes (203 dari Fase 1 dan 2, 47 dari kalibrasi)
+cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 342 tes (tes model asli jalan bila variabel di bawah diisi)
+cargo test --workspace --features vbridge-core/ocr,vbridge-cli/ocr    # 335 tes
+cargo test --workspace --all-features                                 # 350 tes
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
 ```
@@ -244,7 +245,7 @@ export VBRIDGE_FACE_IMAGE=foto-satu-wajah.png
 export VBRIDGE_SPEAKER_MODEL=models/wespeaker_en_voxceleb_CAM++.onnx
 ```
 
-Tes OCR asli (`tests/ocr_it.rs`, fitur `ocr`) butuh `VBRIDGE_OCR_DET=models/text-detection.onnx` dan `VBRIDGE_OCR_REC=models/text-recognition.onnx`. Tes PP-OCR asli (`tests/ppocr_it.rs`, fitur `onnx`) butuh `VBRIDGE_ORT_LIB`, `VBRIDGE_PPOCR_DET` dan `VBRIDGE_PPOCR_REC`.
+Tes OCR asli (`tests/ocr_it.rs`, fitur `ocr`) butuh `VBRIDGE_OCR_DET=models/text-detection.onnx` dan `VBRIDGE_OCR_REC=models/text-recognition.onnx`. Tes PP-OCR asli (`tests/ppocr_it.rs`, fitur `onnx`) butuh `VBRIDGE_ORT_LIB`, `VBRIDGE_PPOCR_DET` dan `VBRIDGE_PPOCR_REC`. Tes Whisper asli (`tests/whisper_it.rs`, fitur `whisper`, sebaiknya `--release`) butuh `VBRIDGE_WHISPER_MODEL`.
 
 ## Gerbang 2: token per menit
 
@@ -313,7 +314,7 @@ Diarisasi tidak diubah: CAM++ memberi 2 pembicara pada rekaman rapat asli dan 1 
 
 ### Gerbang
 
-Pembaca buta: sub-agen Claude terpisah yang hanya melihat isi payload (teks dan gambar, tanpa kunci jawaban dan tanpa video) menjawab 40 pertanyaan; satu sub-agen untuk payload Fase 1, sub-agen baru untuk payload Fase 3. Ini pengganti pengecekan lewat API, bukan pengiriman ke API. Jawaban di `eval/pembaca-buta/` (`answers_f3.json` putaran 1, `answers_f3_r2.json` putaran 2), dinilai dengan `eval/grade.py` lalu dicek manual: jawaban yang lolos kata kunci tetapi isinya salah dihitung salah (pbc-1 Fase 1 menyebut mobil dan sepeda tidak terlihat; pbc-1 Fase 3 putaran 1 urutannya salah). Soal transkrip tidak dihitung (39 soal).
+Pembaca buta: sub-agen Claude terpisah yang hanya melihat isi payload (teks dan gambar, tanpa kunci jawaban dan tanpa video) menjawab 40 pertanyaan; satu sub-agen untuk payload Fase 1, sub-agen baru untuk payload Fase 3. Ini pengganti pengecekan lewat API, bukan pengiriman ke API. Jawaban di `eval/pembaca-buta/` (`answers_f3.json` putaran 1, `answers_f3_r2.json` putaran 2, `answers_f1_r3.json` dan `answers_f3_r3.json` putaran 3), dinilai dengan `eval/grade.py` lalu dicek manual: jawaban yang lolos kata kunci tetapi isinya salah dihitung salah (pbc-1 Fase 1 menyebut mobil dan sepeda tidak terlihat; pbc-1 Fase 3 putaran 1 urutannya salah). Soal transkrip tidak dihitung (39 soal).
 
 ## Kalibrasi putaran 2
 
@@ -337,15 +338,25 @@ Sebelum (putaran 1) dan sesudah (putaran 2), Silero, UltraFace, OCR, CAM++, tanp
 
 Ambang dissolve, latar polos dan kamera cepat dikalibrasi dengan Big Buck Bunny, iklan Chrome, video dua wajah dan video-uji-1; video-uji-1 holdout, jadi hasil kamera holdout tidak sepenuhnya independen. PP-OCR dipilih tanpa menyetel ambang pada video uji (ambang bawaan PaddleOCR).
 
-| Gerbang | Putaran 1 | Putaran 2 |
-|---|---|---|
-| 1. Transkrip dan shot benar | Shot recall 0,77 (20/26), presisi 1,00. Transkrip belum diuji. | Shot recall 0,85 (22/26), presisi 1,00; yang lolos: 2 transisi di iklan Chrome, 1 potongan antar klip kamera mobil yang komposisinya identik, 1 whip di video-uji-1. Transkrip **belum diuji**: huggingface.co dan openaipublic.azureedge.net (sumber resmi model Whisper) masih diblokir jaringan lingkungan pengembangan. Belum lolos. |
-| 2. Token per menit turun, jawaban tetap benar | Fase 3 rata-rata 0,86 kali Fase 1. Benar: Fase 1 31/39, Fase 3 32/39. | Fase 3 rata-rata 0,89 kali Fase 1, tertinggi 0,998. Benar: Fase 1 31/39, Fase 3 **36/39**; soal isi 18/18 (tiga soal isi yang dulu kalah dari Fase 1 kini benar: hammock di akhir iklan Chrome, pria berdiri lalu duduk di kelas, urutan orang, mobil putih, pesepeda). Lolos. |
-| 3. Pertanyaan gerak dan teks layar | Fase 3 16/20, Fase 1 15/20. | Fase 3 **17/20** (gerak 11/12, teks 6/8), Fase 1 15/20. Yang masih salah: judul logo 3D Big Buck Bunny (PP-OCR membaca `BUNKY`), daftar file keluaran `ls` di terminal (terpangkas anggaran), arah mobil putih di kamera parkir. Lolos sebagian. |
+| Gerbang | Putaran 1 | Putaran 2 | Putaran 3 (Whisper asli) |
+|---|---|---|---|
+| 1. Transkrip dan shot benar | Shot recall 0,77 (20/26), presisi 1,00. Transkrip belum diuji. | Shot recall 0,85 (22/26), presisi 1,00. Transkrip belum diuji (unduhan model diblokir). | Shot sama. Transkrip dengan `ggml-small.bin`: pidato JFK WER 0,00; rekaman rapat dua pembicara terbaca utuh, cap waktu dan label pembicara konsisten dengan isi (tidak ada acuan kata per kata, jadi tanpa WER); 8 dari 8 video tanpa ucapan tidak menghasilkan transkrip. Lolos untuk bahasa Inggris; bahasa Indonesia **belum teruji** karena tidak ada ucapan Indonesia di set uji (audio video-uji-1 hanya musik, Whisper `--language id` juga tidak menemukan ucapan). |
+| 2. Token per menit turun, jawaban tetap benar | Fase 3 rata-rata 0,86 kali Fase 1. Benar: Fase 1 31/39, Fase 3 32/39. | Fase 3 rata-rata 0,89 kali Fase 1. Benar: Fase 1 31/39, Fase 3 36/39. | Fase 3 rata-rata 0,90 kali Fase 1, tertinggi 0,998. Dengan transkrip, 40 soal: Fase 1 33/40, Fase 3 **38/40**; soal isi Fase 3 18/18. Lolos. |
+| 3. Pertanyaan gerak dan teks layar | Fase 3 16/20, Fase 1 15/20. | Fase 3 17/20, Fase 1 15/20. | Fase 3 **18/20** (teks 7/8, gerak 11/12), Fase 1 15/20. Daftar file `ls` kini terbaca (frame terminal kosong tidak lagi jadi satu-satunya gambar). Masih salah: logo 3D Big Buck Bunny, arah mobil putih di kamera parkir. Lolos sebagian. |
+
+## Kalibrasi putaran 3
+
+1. **Whisper asli** (`whisper.rs`, `transcribe.rs`): beam search 5, tag suara, penanda `>>` dan gumaman dibuang; `eval/score.py` menghitung WER (acuan JFK di `eval/truth.json`) dan kata karangan di video tanpa ucapan.
+2. **Frame kosong mengalah** (`sampler.rs`): rekaman terminal dulu hanya mengirim frame 0,5 s yang kosong.
+3. **Dicoba lalu dibatalkan:** kalimat gerak objek per kejadian bercap waktu (`ada objek bergerak: 14.2–19.5 s di kiri frame, ke arah kiri atas`). Catatannya memakan anggaran sehingga 3 video kehilangan satu gambar; pembaca buta lalu salah di 2 soal isi yang sebelumnya benar, dan soal arah mobil tetap salah.
+
+4. **Celah waktu terbesar** (`budget.rs`): di dalam satu prioritas, frame berikutnya yang paling jauh dalam waktu dari semua frame yang sudah masuk. Setelah perubahan 2 membuang frame parkiran yang kosong, pemilihan merata per indeks memilih orang dua kali dan melewatkan mobil putih (pbc-1 sempat salah); kini orang, mobil putih, pesepeda dan mobil kedua masuk.
+
+Jawaban pembaca buta putaran 3 di `eval/pembaca-buta/answers_f1_r3.json` dan `answers_f3_r3.json` (pembaca baru untuk 6 video yang payloadnya berubah setelah perubahan 4; payload Fase 1 tidak berubah).
 
 ## Yang belum
 
-- **Transkripsi asli belum diuji ujung ke ujung.** File model Whisper ggml tidak bisa diunduh di lingkungan pengembangan (huggingface.co dan openaipublic.azureedge.net diblokir); di tes, transkripsi memakai transcriber palsu. Coba sekali dengan model asli sebelum dipakai serius.
+- **Transkripsi bahasa Indonesia belum diuji** dengan ucapan asli; bahasa Inggris sudah (pidato dan rekaman rapat). Tes biasa memakai transcriber palsu; tes Whisper asli jalan bila `VBRIDGE_WHISPER_MODEL` diisi.
 - **Ambang dikalibrasi dengan 13 video asli saja**, 1 sampai 3 per jenis; belum ada ucapan bahasa Indonesia berlisensi bebas, talking head asli dengan suara sinkron, atau rekaman layar aplikasi grafis. VAD energi bisa menganggap musik yang berdenyut kuat sebagai ucapan; pakai Silero untuk rasio bicara yang lebih andal.
 - Tanpa `--face-model`, foto diam dengan narasi bisa terbaca `screen_recording` (gerak nol dan tepi padat); video talking head asli biasanya bergerak sedikit sehingga tidak kena aturan ini.
 - Cache, GPU, adapter Gemini dan video panjang dua tahap masuk Fase 4.
