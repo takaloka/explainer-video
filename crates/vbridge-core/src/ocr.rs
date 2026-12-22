@@ -6,7 +6,7 @@ use crate::Result;
 use crate::timeline::ScreenText;
 
 /// Satu baris teks terbaca, kotak dalam piksel gambar yang dibaca.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OcrLine {
     pub text: String,
     /// `[x0, y0, x1, y1]`.
@@ -16,6 +16,11 @@ pub struct OcrLine {
 /// Mesin OCR: baca semua baris teks pada satu gambar RGB.
 pub trait TextReader: Send + Sync {
     fn read(&self, rgb: &image::RgbImage) -> Result<Vec<OcrLine>>;
+    /// Id untuk kunci cache: berubah bila hasilnya bisa berubah (model, bahasa,
+    /// versi). `None` = hasil mesin ini tidak di-cache.
+    fn cache_id(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Teks terbaca pada satu frame.

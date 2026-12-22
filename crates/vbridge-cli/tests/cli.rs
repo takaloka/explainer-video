@@ -490,3 +490,60 @@ fn speaker_model_path_must_exist() {
     let e = analyze_fails(&["--speaker-model", "/x/cam.onnx"]);
     assert!(e.contains("/x/cam.onnx"), "{e}");
 }
+
+fn analyze_stdout(
+    video: &str,
+    out: &std::path::Path,
+    extra: &[&str],
+    env: &[(&str, &std::path::Path)],
+) -> String {
+    let mut cmd = vbridge();
+    cmd.arg("analyze")
+        .arg(fixture(video))
+        .arg("-o")
+        .arg(out)
+        .args(extra);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let a = cmd.assert().success();
+    String::from_utf8_lossy(&a.get_output().stdout).to_string()
+}
+
+#[test]
+fn second_analyze_reuses_the_cache() {
+    let cache = tempfile::tempdir().unwrap();
+    let dir = cache.path().to_str().unwrap();
+    let (o1, o2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = analyze_stdout("three_scenes.mp4", o1.path(), &["--cache-dir", dir], &[]);
+    assert!(first.contains("Cache: 0 hasil dipakai ulang"), "{first}");
+    let second = analyze_stdout("three_scenes.mp4", o2.path(), &["--cache-dir", dir], &[]);
+    assert!(second.contains(", 0 dihitung"), "{second}");
+    assert_eq!(timeline(o1.path()), timeline(o2.path()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn default_cache_lives_under_xdg_cache_home_and_no_cache_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let env = [("XDG_CACHE_HOME", home.path())];
+    let s = analyze_stdout("three_scenes.mp4", out.path(), &["--no-cache"], &env);
+    assert!(!s.contains("Cache:"), "{s}");
+    assert!(!home.path().join("vbridge").exists());
+    analyze_stdout("three_scenes.mp4", out.path(), &[], &env);
+    assert!(home.path().join("vbridge").join("scdet").is_dir());
+}
+
+#[test]
+fn cache_dir_and_no_cache_conflict() {
+    let out = tempfile::tempdir().unwrap();
+    vbridge()
+        .arg("analyze")
+        .arg(fixture("three_scenes.mp4"))
+        .arg("-o")
+        .arg(out.path())
+        .args(["--no-cache", "--cache-dir", "/tmp/x"])
+        .assert()
+        .failure();
+}

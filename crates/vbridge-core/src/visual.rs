@@ -18,7 +18,7 @@ pub const CHANGE_DIFF: f32 = 0.02;
 pub const EDGE_GRADIENT: u8 = 48;
 
 /// Statistik satu frame proxy.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FrameStat {
     /// Detik dari awal file.
     pub t_s: f64,

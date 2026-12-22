@@ -20,6 +20,7 @@ pub const SILERO_THRESHOLD: f32 = 0.5;
 /// Silero VAD dengan model `silero_vad.onnx` (v5, 16 kHz).
 pub struct SileroVad {
     session: Mutex<Session>,
+    id: crate::cache::ModelId,
 }
 
 impl SileroVad {
@@ -28,6 +29,7 @@ impl SileroVad {
     pub fn new(model: &Path) -> Result<Self> {
         Ok(Self {
             session: Mutex::new(open_session(model)?),
+            id: crate::cache::ModelId::new("silero:1", &[model]),
         })
     }
 
@@ -60,6 +62,10 @@ impl SileroVad {
 }
 
 impl VoiceDetector for SileroVad {
+    fn cache_id(&self) -> Option<String> {
+        self.id.get()
+    }
+
     fn detect(&self, pcm16k: &[f32]) -> Result<Vec<SpeechSpan>> {
         let flags: Vec<bool> = self
             .probabilities(pcm16k)?

@@ -16,6 +16,7 @@ use crate::onnx::{model_err, open_session};
 /// keluaran `[1, 512]`.
 pub struct CamEmbedder {
     session: Mutex<Session>,
+    id: crate::cache::ModelId,
 }
 
 impl CamEmbedder {
@@ -24,11 +25,16 @@ impl CamEmbedder {
     pub fn new(model: &Path) -> Result<Self> {
         Ok(Self {
             session: Mutex::new(open_session(model)?),
+            id: crate::cache::ModelId::new("cam:1", &[model]),
         })
     }
 }
 
 impl SpeakerEmbedder for CamEmbedder {
+    fn cache_id(&self) -> Option<String> {
+        self.id.get()
+    }
+
     fn embed(&self, pcm16k: &[f32]) -> Result<Vec<f32>> {
         let scaled: Vec<f32> = pcm16k.iter().map(|v| v * 32768.0).collect();
         let fb = fbank(&scaled);

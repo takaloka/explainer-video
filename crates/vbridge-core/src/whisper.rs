@@ -11,6 +11,7 @@ use crate::{Error, Result};
 pub struct WhisperTranscriber {
     ctx: WhisperContext,
     language: Option<String>,
+    id: crate::cache::ModelId,
 }
 
 fn err(e: impl std::fmt::Display) -> Error {
@@ -34,9 +35,12 @@ impl WhisperTranscriber {
         whisper_rs::install_logging_hooks();
         let ctx = WhisperContext::new_with_params(model_path, WhisperContextParameters::default())
             .map_err(err)?;
+        // Bahasa dan cara decoding ikut id cache: keduanya mengubah transkrip.
+        let kind = format!("whisper:1:{}:beam{BEAM_SIZE}", language.unwrap_or("auto"));
         Ok(Self {
             ctx,
             language: language.map(str::to_string),
+            id: crate::cache::ModelId::new(kind, &[model_path]),
         })
     }
 }
@@ -55,6 +59,10 @@ pub fn sampling_strategy() -> SamplingStrategy {
 }
 
 impl Transcriber for WhisperTranscriber {
+    fn cache_id(&self) -> Option<String> {
+        self.id.get()
+    }
+
     fn transcribe(&self, pcm16k: &[f32]) -> Result<Vec<TranscriptSegment>> {
         let mut state = self.ctx.create_state().map_err(err)?;
         let mut params = FullParams::new(sampling_strategy());

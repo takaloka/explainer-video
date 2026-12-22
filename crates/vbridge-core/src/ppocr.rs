@@ -268,10 +268,12 @@ mod reader {
         det: Mutex<Session>,
         rec: Mutex<Session>,
         dict: Vec<String>,
+        id: crate::cache::ModelId,
     }
 
     impl PpOcrReader {
         pub fn new(det: &Path, rec: &Path) -> Result<Self> {
+            let id = crate::cache::ModelId::new("ppocr:1", &[det, rec]);
             let det = open_session(det)?;
             let rec_s = open_session(rec)?;
             let meta = rec_s
@@ -288,6 +290,7 @@ mod reader {
                 det: Mutex::new(det),
                 rec: Mutex::new(rec_s),
                 dict: dictionary(&meta),
+                id,
             })
         }
 
@@ -350,6 +353,10 @@ mod reader {
     }
 
     impl TextReader for PpOcrReader {
+        fn cache_id(&self) -> Option<String> {
+            self.id.get()
+        }
+
         fn read(&self, rgb: &image::RgbImage) -> Result<Vec<OcrLine>> {
             let (w, h) = rgb.dimensions();
             let (mut boxes, sx, sy) = self.detect(rgb)?;

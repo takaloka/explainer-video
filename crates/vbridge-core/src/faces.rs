@@ -36,6 +36,11 @@ impl FaceBox {
 /// Pendeteksi wajah. Masukan: RGB24 berukuran [`DETECT_W`]×[`DETECT_H`].
 pub trait FaceDetector: Send + Sync {
     fn detect(&self, rgb: &[u8], w: u32, h: u32) -> Result<Vec<FaceBox>>;
+    /// Id untuk kunci cache: berubah bila hasilnya bisa berubah (model, bahasa,
+    /// versi). `None` = hasil mesin ini tidak di-cache.
+    fn cache_id(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Non-maximum suppression: buang kotak yang tumpang tindih (IoU > `iou`)
@@ -195,6 +200,7 @@ mod ultraface {
     /// `[1,N,2]` dan `boxes` `[1,N,4]` (pojok ternormalisasi).
     pub struct UltraFace {
         session: Mutex<Session>,
+        id: crate::cache::ModelId,
     }
 
     impl UltraFace {
@@ -202,11 +208,16 @@ mod ultraface {
         pub fn new(model: &Path) -> Result<Self> {
             Ok(Self {
                 session: Mutex::new(open_session(model)?),
+                id: crate::cache::ModelId::new("ultraface:1", &[model]),
             })
         }
     }
 
     impl FaceDetector for UltraFace {
+        fn cache_id(&self) -> Option<String> {
+            self.id.get()
+        }
+
         fn detect(&self, rgb: &[u8], w: u32, h: u32) -> Result<Vec<FaceBox>> {
             let (w, h) = (w as usize, h as usize);
             if (w, h) != (DETECT_W as usize, DETECT_H as usize) || rgb.len() != w * h * 3 {

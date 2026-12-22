@@ -107,6 +107,14 @@ enum Command {
         /// Panjang maksimal satu segmen dalam detik.
         #[arg(long, default_value_t = vbridge_core::timeline::DEFAULT_MAX_SEGMENT_S)]
         max_segment: f64,
+        /// Folder cache per modul (transkrip, VAD, shot, proxy, wajah, OCR).
+        /// Bawaan: folder cache sistem (`~/.cache/vbridge`, `~/Library/Caches/vbridge`,
+        /// `%LOCALAPPDATA%\vbridge\cache`).
+        #[arg(long, conflicts_with = "no_cache")]
+        cache_dir: Option<PathBuf>,
+        /// Jangan baca atau tulis cache.
+        #[arg(long)]
+        no_cache: bool,
     },
     /// Susun badan permintaan Claude Messages API dari folder hasil `analyze`.
     Pack {
@@ -293,6 +301,20 @@ fn load_ppocr(
     }
 }
 
+/// Cache bawaan di folder cache sistem; tanpa folder itu, analisis jalan tanpa cache.
+fn open_cache(dir: Option<PathBuf>, off: bool) -> Result<Option<vbridge_core::cache::Cache>> {
+    if off {
+        return Ok(None);
+    }
+    match dir {
+        Some(d) => vbridge_core::cache::Cache::open(&d)
+            .map(Some)
+            .with_context(|| format!("gagal membuka folder cache {}", d.display())),
+        None => Ok(vbridge_core::cache::default_dir()
+            .and_then(|d| vbridge_core::cache::Cache::open(&d).ok())),
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Analyze {
@@ -313,6 +335,8 @@ fn run(cli: Cli) -> Result<()> {
             ocr_engine,
             scene_threshold,
             max_segment,
+            cache_dir,
+            no_cache,
         } => {
             // Cek video dulu, supaya model yang besar tidak dimuat percuma.
             if !video.is_file() {
@@ -346,6 +370,7 @@ fn run(cli: Cli) -> Result<()> {
                 ocr_rec_model.as_ref(),
                 onnxruntime.as_ref(),
             )?;
+            let cache = open_cache(cache_dir, no_cache)?;
             let opts = AnalyzeOptions {
                 long_side: long_side.unwrap_or(vbridge_core::frames::DEFAULT_LONG_SIDE),
                 scene_threshold,
@@ -361,6 +386,7 @@ fn run(cli: Cli) -> Result<()> {
                 faces: faces.as_deref(),
                 speaker: speaker.as_deref(),
                 ocr: ocr.as_deref(),
+                cache: cache.as_ref(),
             };
             let a = analyze_with(&video, &out, &opts, &engines)
                 .with_context(|| format!("gagal menganalisis {}", video.display()))?;
@@ -414,6 +440,14 @@ fn run(cli: Cli) -> Result<()> {
                     .sum::<usize>(),
                 out.join("timeline.json").display()
             );
+            if let Some(c) = &cache {
+                println!(
+                    "Cache: {} hasil dipakai ulang, {} dihitung ({})",
+                    c.hits(),
+                    c.misses(),
+                    c.dir().display()
+                );
+            }
         }
         Command::Pack {
             dir,

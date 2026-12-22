@@ -20,12 +20,21 @@ pub trait SpeakerEmbedder: Send + Sync {
     fn embed(&self, pcm16k: &[f32]) -> Result<Vec<f32>>;
     /// Jarak kosinus rerata maksimal agar dua kelompok digabung.
     fn threshold(&self) -> f32;
+    /// Id untuk kunci cache: berubah bila hasilnya bisa berubah (model, bahasa,
+    /// versi). `None` = hasil mesin ini tidak di-cache.
+    fn cache_id(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Embedding tanpa model: rerata MFCC c1..c19 pada frame yang tidak hening.
 pub struct MfccEmbedder;
 
 impl SpeakerEmbedder for MfccEmbedder {
+    fn cache_id(&self) -> Option<String> {
+        Some("mfcc:1".into())
+    }
+
     fn embed(&self, pcm16k: &[f32]) -> Result<Vec<f32>> {
         let scaled: Vec<f32> = pcm16k.iter().map(|v| v * 32768.0).collect();
         let fb = crate::fbank::fbank(&scaled);
@@ -56,7 +65,7 @@ impl SpeakerEmbedder for MfccEmbedder {
 }
 
 /// Satu giliran bicara; `speaker` dimulai dari 0 menurut urutan kemunculan.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Turn {
     pub start_s: f64,
     pub end_s: f64,

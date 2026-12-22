@@ -20,6 +20,11 @@ pub struct TranscriptSegment {
 /// Mesin transkripsi. Masukan: PCM f32 16 kHz mono yang dimulai di detik 0 file.
 pub trait Transcriber: Send + Sync {
     fn transcribe(&self, pcm16k: &[f32]) -> Result<Vec<TranscriptSegment>>;
+    /// Id untuk kunci cache: berubah bila hasilnya bisa berubah (model, bahasa,
+    /// versi). `None` = hasil mesin ini tidak di-cache.
+    fn cache_id(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Apakah teks hanya tag suara Whisper (`[Music]`, `(laughs)`, `♪`), bukan ucapan.

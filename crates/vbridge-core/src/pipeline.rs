@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use crate::audio::{SILENCE_DBFS, extract_pcm16k, peak_dbfs};
+use crate::cache::{Cache, cached, transcript_from_rows, transcript_rows, versions};
 use crate::frames::{extract_frame, target_dims};
 use crate::probe::{MediaInfo, probe};
 use crate::shots::{detect_cuts, shots_from_cuts};
@@ -100,6 +101,8 @@ pub struct Engines<'a> {
     pub speaker: Option<&'a dyn crate::diarize::SpeakerEmbedder>,
     /// Pembaca teks layar untuk mode adaptive; tanpa ini OCR dilewati.
     pub ocr: Option<&'a dyn crate::ocr::TextReader>,
+    /// Cache per modul (Fase 4); tanpa ini semua dihitung ulang.
+    pub cache: Option<&'a crate::cache::Cache>,
 }
 
 /// Analisis dengan mesin pilihan. Mode ditentukan `opts.adaptive`.
@@ -113,7 +116,7 @@ pub fn analyze_with(
     if opts.adaptive {
         crate::adaptive::run(input, out_dir, opts, engines)
     } else {
-        analyze_fixed(input, out_dir, opts, engines.transcriber)
+        analyze_fixed(input, out_dir, opts, engines)
     }
 }
 
@@ -158,14 +161,18 @@ pub(crate) fn clean_frames_dir(out_dir: &Path) -> Result<std::path::PathBuf> {
 }
 
 /// Bagian `media` timeline.
-pub(crate) fn media_section(input: &Path, info: &MediaInfo) -> Result<MediaSection> {
+pub(crate) fn media_section(
+    input: &Path,
+    info: &MediaInfo,
+    sha256: String,
+) -> Result<MediaSection> {
     let (width, height) = info.display_dims();
     Ok(MediaSection {
         file: input
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        sha256: sha256_file(input)?,
+        sha256,
         duration_s: info.duration_s,
         fps: info.fps,
         vfr: info.vfr,
@@ -212,15 +219,17 @@ fn analyze_fixed(
     input: &Path,
     out_dir: &Path,
     opts: &AnalyzeOptions,
-    transcriber: Option<&dyn Transcriber>,
+    engines: &Engines,
 ) -> Result<Analysis> {
     let info = probe(input)?;
     remove_old_timeline(out_dir)?;
+    let sha = sha256_file(input)?;
+    let cache = engines.cache;
 
     // Jalur audio dan jalur visual berjalan bersamaan.
     let (audio, visual) = std::thread::scope(|scope| {
-        let audio = scope.spawn(|| audio_path(input, &info, transcriber));
-        let visual = visual_path(input, out_dir, &info, opts);
+        let audio = scope.spawn(|| audio_path(input, &info, engines.transcriber, cache, &sha));
+        let visual = visual_path(input, out_dir, &info, opts, cache, &sha);
         let audio = audio
             .join()
             .unwrap_or_else(|_| Err(Error::Transcription("thread audio panik".into())));
@@ -254,7 +263,7 @@ fn analyze_fixed(
 
     let timeline = Timeline {
         version: SCHEMA_VERSION.to_string(),
-        media: media_section(input, &info)?,
+        media: media_section(input, &info, sha)?,
         speakers: Vec::new(),
         segments,
     };
@@ -269,6 +278,8 @@ fn audio_path(
     input: &Path,
     info: &MediaInfo,
     transcriber: Option<&dyn Transcriber>,
+    cache: Option<&Cache>,
+    sha: &str,
 ) -> Result<(Vec<TranscriptSegment>, TranscriptStatus)> {
     if info.audio_tracks == 0 {
         return Ok((Vec::new(), TranscriptStatus::NoAudio));
@@ -282,7 +293,7 @@ fn audio_path(
     if peak_dbfs(&pcm) < SILENCE_DBFS {
         return Ok((Vec::new(), TranscriptStatus::Silent));
     }
-    let segs = transcriber.transcribe(&pcm)?;
+    let segs = cached_transcript(cache, sha, transcriber, &pcm)?;
     let n = segs.len();
     Ok((segs, TranscriptStatus::Done(n)))
 }
@@ -292,8 +303,10 @@ fn visual_path(
     out_dir: &Path,
     info: &MediaInfo,
     opts: &AnalyzeOptions,
+    cache: Option<&Cache>,
+    sha: &str,
 ) -> Result<(Vec<crate::timeline::Window>, Vec<FrameRef>)> {
-    let cuts = detect_cuts(input, info.video_stream, opts.scene_threshold)?;
+    let cuts = cached_cuts(cache, sha, input, info, opts)?;
     let shots = shots_from_cuts(&cuts, info.duration_s);
     let windows = split_shots(&shots, opts.max_segment_s);
 
@@ -323,6 +336,44 @@ fn visual_path(
         });
     }
     Ok((windows, frames))
+}
+
+/// Transkripsi lewat cache (kunci: id transcriber).
+pub(crate) fn cached_transcript(
+    cache: Option<&Cache>,
+    sha: &str,
+    transcriber: &dyn Transcriber,
+    pcm: &[f32],
+) -> Result<Vec<TranscriptSegment>> {
+    let params = transcriber
+        .cache_id()
+        .map(|id| serde_json::json!({ "transcriber": id }));
+    cached(
+        cache,
+        sha,
+        "transcript",
+        versions::TRANSCRIPT,
+        params,
+        || transcriber.transcribe(pcm).map(|s| transcript_rows(&s)),
+    )
+    .map(transcript_from_rows)
+}
+
+/// Potongan scdet lewat cache (kunci: stream dan ambang).
+pub(crate) fn cached_cuts(
+    cache: Option<&Cache>,
+    sha: &str,
+    input: &Path,
+    info: &MediaInfo,
+    opts: &AnalyzeOptions,
+) -> Result<Vec<f64>> {
+    let params = serde_json::json!({
+        "stream": info.video_stream,
+        "threshold": opts.scene_threshold,
+    });
+    cached(cache, sha, "scdet", versions::SCDET, Some(params), || {
+        detect_cuts(input, info.video_stream, opts.scene_threshold)
+    })
 }
 
 #[cfg(test)]

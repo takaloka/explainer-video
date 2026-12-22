@@ -236,6 +236,15 @@ pub fn assign_transcript(
 }
 
 /// SHA-256 isi file, heksadesimal huruf kecil.
+/// sha256 hex dari byte di memori.
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 pub fn sha256_file(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;

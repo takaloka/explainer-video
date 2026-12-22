@@ -6,7 +6,7 @@
 //! sebagai alternatif tanpa OpenCV.
 
 /// Gerak sisa (objek) terbesar dalam satu pasang frame.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct LocalMotion {
     /// Pusat objek, 0..1 dari lebar.
     pub cx: f32,
@@ -20,7 +20,7 @@ pub struct LocalMotion {
 }
 
 /// Gerak konten dari frame sebelumnya ke frame sekarang.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GlobalMotion {
     /// Geser konten, piksel proxy per pasang frame (positif = ke kanan / ke bawah).
     pub dx: f32,

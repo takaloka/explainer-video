@@ -20,6 +20,11 @@ pub struct SpeechSpan {
 /// Pendeteksi suara bicara. Masukan: PCM f32 16 kHz mono mulai detik 0 file.
 pub trait VoiceDetector: Send + Sync {
     fn detect(&self, pcm16k: &[f32]) -> Result<Vec<SpeechSpan>>;
+    /// Id untuk kunci cache: berubah bila hasilnya bisa berubah (model, bahasa,
+    /// versi). `None` = hasil mesin ini tidak di-cache.
+    fn cache_id(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Ubah tanda bicara per frame menjadi rentang: celah lebih pendek dari
@@ -105,6 +110,10 @@ pub const LSTER_MIN: f64 = 0.15;
 pub struct EnergyVad;
 
 impl VoiceDetector for EnergyVad {
+    fn cache_id(&self) -> Option<String> {
+        Some("energy:1".into())
+    }
+
     fn detect(&self, pcm16k: &[f32]) -> Result<Vec<SpeechSpan>> {
         let frame = (SAMPLE_RATE as usize) / 1000 * ENERGY_FRAME_MS;
         let energies: Vec<f64> = pcm16k

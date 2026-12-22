@@ -9,12 +9,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::audio::{SILENCE_DBFS, extract_pcm16k, peak_dbfs};
+use crate::cache::{cached, versions};
 use crate::camera::{MotionSample, MotionText, describe as describe_motion};
 use crate::diarize::{
     MfccEmbedder, SpeakerEmbedder, Turn, count_speakers, diarize, label_transcript, speaker_id,
     speakers_in, speech_seconds,
 };
-use crate::faces::{FaceDetector, FaceStats, face_stats};
+use crate::faces::{FaceStats, face_stats};
 use crate::frames::{extract_frame, target_dims};
 use crate::ocr::{
     Deduped, FrameText, OcrLine, TextReader, clean_line, dedupe, join_title_lines, ocr_candidate,
@@ -26,7 +27,7 @@ use crate::pipeline::{
 use crate::probe::{MediaInfo, probe};
 use crate::profile::{Profile, ShotFeatures, classify, dominant};
 use crate::sampler::{Pick, plan_picks};
-use crate::shots::{Shot, detect_cuts, shots_from_cuts};
+use crate::shots::{Shot, shots_from_cuts};
 use crate::timeline::{
     FrameRef, SCHEMA_VERSION_ADAPTIVE, Segment, SegmentFeatures, SpeakerInfo, Timeline, Window,
     assign_transcript, round3, split_shots,
@@ -64,10 +65,11 @@ pub(crate) fn run(
 ) -> Result<Analysis> {
     let info = probe(input)?;
     remove_old_timeline(out_dir)?;
+    let sha = crate::timeline::sha256_file(input)?;
 
     let (audio, visual) = std::thread::scope(|scope| {
-        let audio = scope.spawn(|| audio_path(input, &info, opts, engines));
-        let visual = visual_path(input, &info, opts, engines.faces);
+        let audio = scope.spawn(|| audio_path(input, &info, opts, engines, &sha));
+        let visual = visual_path(input, &info, opts, engines, &sha);
         let audio = audio
             .join()
             .unwrap_or_else(|_| Err(Error::Transcription("thread audio panik".into())));
@@ -183,7 +185,15 @@ pub(crate) fn run(
                 .iter()
                 .map(|w| profiles[shot_index(&visual.shots, w.shot_id)] == Profile::ScreenRecording)
                 .collect();
-            read_screen_text(input, &info, out_dir, &frames_per_window, &screen, reader)?
+            read_screen_text(
+                input,
+                &info,
+                out_dir,
+                &frames_per_window,
+                &screen,
+                reader,
+                (engines.cache, &sha),
+            )?
         }
         None => Deduped {
             per_segment: vec![Vec::new(); windows.len()],
@@ -238,7 +248,7 @@ pub(crate) fn run(
         )
         .collect();
 
-    let mut media = media_section(input, &info)?;
+    let mut media = media_section(input, &info, sha)?;
     media.dominant_profile = dominant(&weighted);
     media.persistent_text = screen.persistent;
     let speakers: Vec<SpeakerInfo> = speech_seconds(&audio.turns)
@@ -271,7 +281,9 @@ fn audio_path(
     info: &MediaInfo,
     opts: &AnalyzeOptions,
     engines: &Engines,
+    sha: &str,
 ) -> Result<AudioOut> {
+    let cache = engines.cache;
     let none = |status| AudioOut {
         transcript: Vec::new(),
         status,
@@ -294,7 +306,21 @@ fn audio_path(
         return Ok(none(status));
     }
     let vad: &dyn VoiceDetector = engines.vad.unwrap_or(&EnergyVad);
-    let spans = vad.detect(&pcm)?;
+    let vad_id = vad.cache_id();
+    let spans: Vec<SpeechSpan> = cached(
+        cache,
+        sha,
+        "vad",
+        versions::VAD,
+        vad_id.as_ref().map(|id| serde_json::json!({ "vad": id })),
+        || {
+            vad.detect(&pcm)
+                .map(|s| s.iter().map(|s| (s.start_s, s.end_s)).collect::<Vec<_>>())
+        },
+    )?
+    .into_iter()
+    .map(|(start_s, end_s)| SpeechSpan { start_s, end_s })
+    .collect();
     let (transcript, status) = match engines.transcriber {
         None => (Vec::new(), TranscriptStatus::NotRequested),
         // Hanya VAD model yang boleh membatalkan Whisper; VAD energi bisa
@@ -303,14 +329,25 @@ fn audio_path(
             (Vec::new(), TranscriptStatus::NoSpeech)
         }
         Some(t) => {
-            let segs = t.transcribe(&pcm)?;
+            let segs = crate::pipeline::cached_transcript(cache, sha, t, &pcm)?;
             let n = segs.len();
             (segs, TranscriptStatus::Done(n))
         }
     };
     let turns = if opts.diarize {
         let embedder: &dyn SpeakerEmbedder = engines.speaker.unwrap_or(&MfccEmbedder);
-        diarize(&pcm, &spans, embedder, opts.num_speakers)?
+        // Giliran bergantung pada rentang VAD, jadi id VAD ikut kunci.
+        let params = match (embedder.cache_id(), &vad_id) {
+            (Some(e), Some(v)) => Some(serde_json::json!({
+                "embedder": e,
+                "vad": v,
+                "num_speakers": opts.num_speakers,
+            })),
+            _ => None,
+        };
+        cached(cache, sha, "speakers", versions::SPEAKERS, params, || {
+            diarize(&pcm, &spans, embedder, opts.num_speakers)
+        })?
     } else {
         Vec::new()
     };
@@ -331,10 +368,26 @@ fn visual_path(
     input: &Path,
     info: &MediaInfo,
     opts: &AnalyzeOptions,
-    faces: Option<&dyn FaceDetector>,
+    engines: &Engines,
+    sha: &str,
 ) -> Result<VisualOut> {
-    let cuts = detect_cuts(input, info.video_stream, opts.scene_threshold)?;
-    let stats = proxy_stats(input, info)?;
+    let (cache, faces) = (engines.cache, engines.faces);
+    let cuts = crate::pipeline::cached_cuts(cache, sha, input, info, opts)?;
+    let (pw, ph) = proxy_dims(info);
+    let proxy_params = serde_json::json!({
+        "stream": info.video_stream,
+        "w": pw,
+        "h": ph,
+        "fps": crate::visual::PROXY_FPS,
+    });
+    let stats: Vec<FrameStat> = cached(
+        cache,
+        sha,
+        "proxy",
+        versions::PROXY,
+        Some(proxy_params),
+        || proxy_stats(input, info),
+    )?;
     // Dissolve yang tidak tertangkap scdet (skornya rendah).
     let gradual: Vec<(f64, f32)> = stats
         .iter()
@@ -364,7 +417,17 @@ fn visual_path(
                     *t = round3(t.min(last_ok));
                 }
                 times.dedup();
-                face_stats(det, input, info.video_stream, &times).map(Some)
+                let params = det.cache_id().map(|id| {
+                    serde_json::json!({
+                        "detector": id,
+                        "stream": info.video_stream,
+                        "times": times,
+                    })
+                });
+                cached(cache, sha, "faces", versions::FACES, params, || {
+                    face_stats(det, input, info.video_stream, &times)
+                })
+                .map(Some)
             }
         })
         .collect::<Result<Vec<_>>>()?;
@@ -485,7 +548,9 @@ fn read_screen_text(
     frames: &[Vec<FrameRef>],
     screen: &[bool],
     reader: &dyn TextReader,
+    (cache, sha): (Option<&crate::cache::Cache>, &str),
 ) -> Result<Deduped> {
+    let reader_id = reader.cache_id();
     let jobs: Vec<(usize, usize, &FrameRef)> = frames
         .iter()
         .enumerate()
@@ -519,8 +584,19 @@ fn read_screen_text(
             f64::from(disp_h) / f64::from(ih.max(1)),
         );
         let scale = |v: u32, s: f64, max: u32| ((f64::from(v) * s).round() as u32).min(max);
-        let lines: Vec<OcrLine> = reader
-            .read(&rgb)?
+        // Kunci: isi gambar yang dibaca, bukan waktu frame.
+        let params = reader_id.as_ref().map(|id| {
+            serde_json::json!({
+                "reader": id,
+                "w": iw,
+                "h": ih,
+                "rgb": crate::timeline::sha256_bytes(rgb.as_raw()),
+            })
+        });
+        let read: Vec<OcrLine> = cached(cache, sha, "ocr", versions::OCR, params, || {
+            reader.read(&rgb)
+        })?;
+        let lines: Vec<OcrLine> = read
             .into_iter()
             .filter_map(|l| {
                 let text = clean_line(&l.text)?;

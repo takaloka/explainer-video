@@ -102,16 +102,113 @@ impl Cache {
     }
 }
 
-/// sha256 hex sebuah file model, untuk id cache mesin.
-pub fn model_id(kind: &str, path: &Path) -> Result<String> {
-    Ok(format!("{kind}:{}", crate::timeline::sha256_file(path)?))
+/// Jalankan `compute` lewat `cache` bila ada cache, sha file dan parameter;
+/// `params` `None` (mesin tanpa id cache) selalu menghitung ulang.
+pub(crate) fn cached<T: Serialize + DeserializeOwned>(
+    cache: Option<&Cache>,
+    file_sha256: &str,
+    module: &'static str,
+    version: u32,
+    params: Option<serde_json::Value>,
+    compute: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    match (cache, params) {
+        (Some(c), Some(params)) => c.get_or_compute(
+            &CacheKey {
+                file_sha256: file_sha256.to_string(),
+                module,
+                version,
+                params,
+            },
+            compute,
+        ),
+        _ => compute(),
+    }
+}
+
+/// Transkrip dalam bentuk cache: cap waktu utuh (timeline membulatkannya
+/// ke 3 desimal, cache tidak boleh).
+pub(crate) type TranscriptRows = Vec<(f64, f64, Option<String>, String)>;
+
+pub(crate) fn transcript_rows(segs: &[crate::transcribe::TranscriptSegment]) -> TranscriptRows {
+    segs.iter()
+        .map(|s| (s.start_s, s.end_s, s.speaker.clone(), s.text.clone()))
+        .collect()
+}
+
+pub(crate) fn transcript_from_rows(
+    rows: TranscriptRows,
+) -> Vec<crate::transcribe::TranscriptSegment> {
+    rows.into_iter()
+        .map(
+            |(start_s, end_s, speaker, text)| crate::transcribe::TranscriptSegment {
+                start_s,
+                end_s,
+                speaker,
+                text,
+            },
+        )
+        .collect()
+}
+
+/// Versi modul. Naikkan bila keluaran modul berubah untuk masukan yang sama.
+pub(crate) mod versions {
+    /// Transkrip (pembersihan teks Whisper ada di dalamnya).
+    pub const TRANSCRIPT: u32 = 1;
+    pub const VAD: u32 = 1;
+    pub const SPEAKERS: u32 = 1;
+    /// Waktu potongan scdet (`shots::detect_cuts`).
+    pub const SCDET: u32 = 1;
+    /// Statistik proxy: visual.rs dan motion.rs.
+    pub const PROXY: u32 = 1;
+    pub const FACES: u32 = 1;
+    pub const OCR: u32 = 1;
+}
+
+/// Id cache mesin dari isi file modelnya (sha256), dihitung saat pertama
+/// diminta (model Whisper bisa ratusan MB) lalu diingat.
+#[derive(Debug)]
+pub struct ModelId {
+    kind: String,
+    paths: Vec<PathBuf>,
+    id: std::sync::OnceLock<Option<String>>,
+}
+
+impl ModelId {
+    /// `kind` membedakan jenis mesin dan setelannya (misalnya bahasa Whisper).
+    pub fn new(kind: impl Into<String>, paths: &[&Path]) -> Self {
+        Self {
+            kind: kind.into(),
+            paths: paths.iter().map(|p| p.to_path_buf()).collect(),
+            id: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// `kind:sha256(model1):sha256(model2)...`; `None` bila file tidak terbaca
+    /// (hasilnya tidak di-cache).
+    pub fn get(&self) -> Option<String> {
+        self.id
+            .get_or_init(|| {
+                let mut id = self.kind.clone();
+                for p in &self.paths {
+                    id.push(':');
+                    id.push_str(&crate::timeline::sha256_file(p).ok()?);
+                }
+                Some(id)
+            })
+            .clone()
+    }
 }
 
 /// Folder cache bawaan sistem operasi: `$XDG_CACHE_HOME/vbridge` atau
 /// `~/.cache/vbridge` (Linux), `~/Library/Caches/vbridge` (macOS),
 /// `%LOCALAPPDATA%\vbridge\cache` (Windows). `None` bila tidak bisa ditentukan.
 pub fn default_dir() -> Option<PathBuf> {
-    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let env = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
     if cfg!(windows) {
         env("LOCALAPPDATA").map(|d| d.join("vbridge").join("cache"))
     } else if cfg!(target_os = "macos") {
@@ -191,15 +288,24 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(calls.get(), 1);
         assert_eq!((cache.hits(), cache.misses()), (1, 1));
-        assert!(dir.path().join("c/transcript").join(format!("{}.json", k.digest())).is_file());
+        assert!(
+            dir.path()
+                .join("c/transcript")
+                .join(format!("{}.json", k.digest()))
+                .is_file()
+        );
     }
 
     #[test]
     fn other_params_miss() {
         let dir = tempfile::tempdir().unwrap();
         let cache = Cache::open(dir.path()).unwrap();
-        let a: u32 = cache.get_or_compute(&key("m", serde_json::json!(1)), || Ok(1)).unwrap();
-        let b: u32 = cache.get_or_compute(&key("m", serde_json::json!(2)), || Ok(2)).unwrap();
+        let a: u32 = cache
+            .get_or_compute(&key("m", serde_json::json!(1)), || Ok(1))
+            .unwrap();
+        let b: u32 = cache
+            .get_or_compute(&key("m", serde_json::json!(2)), || Ok(2))
+            .unwrap();
         assert_eq!((a, b), (1, 2));
         assert_eq!(cache.misses(), 2);
     }
@@ -243,9 +349,28 @@ mod tests {
     }
 
     #[test]
+    fn model_id_follows_file_content_and_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.onnx"), dir.path().join("b.onnx"));
+        std::fs::write(&a, b"satu").unwrap();
+        std::fs::write(&b, b"satu").unwrap();
+        let ia = ModelId::new("vad", &[&a]).get().unwrap();
+        assert!(ia.starts_with("vad:"));
+        assert_eq!(ModelId::new("vad", &[&b]).get().unwrap(), ia);
+        assert_ne!(ModelId::new("wajah", &[&a]).get().unwrap(), ia);
+        std::fs::write(&b, b"dua").unwrap();
+        assert_ne!(ModelId::new("vad", &[&b]).get().unwrap(), ia);
+        assert_eq!(ModelId::new("vad", &[&dir.path().join("x")]).get(), None);
+    }
+
+    #[test]
     fn default_dir_ends_with_vbridge() {
         if let Some(d) = default_dir() {
-            assert!(d.components().any(|c| c.as_os_str() == "vbridge"), "{}", d.display());
+            assert!(
+                d.components().any(|c| c.as_os_str() == "vbridge"),
+                "{}",
+                d.display()
+            );
         }
     }
 }

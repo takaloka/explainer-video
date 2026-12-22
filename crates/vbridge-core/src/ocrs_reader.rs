@@ -11,6 +11,7 @@ use crate::{Error, Result};
 /// Pembaca teks ocrs.
 pub struct OcrsReader {
     engine: OcrEngine,
+    id: crate::cache::ModelId,
 }
 
 fn load(path: &Path) -> Result<rten::Model> {
@@ -30,11 +31,18 @@ impl OcrsReader {
             ..Default::default()
         })
         .map_err(|e| Error::Model(format!("mesin OCR: {e}")))?;
-        Ok(Self { engine })
+        Ok(Self {
+            engine,
+            id: crate::cache::ModelId::new("ocrs:1", &[det, rec]),
+        })
     }
 }
 
 impl TextReader for OcrsReader {
+    fn cache_id(&self) -> Option<String> {
+        self.id.get()
+    }
+
     fn read(&self, rgb: &image::RgbImage) -> Result<Vec<OcrLine>> {
         let err = |e: &dyn std::fmt::Display| Error::Model(format!("OCR: {e}"));
         let src = ImageSource::from_bytes(rgb.as_raw(), rgb.dimensions()).map_err(|e| err(&e))?;
