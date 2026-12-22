@@ -263,6 +263,21 @@ fn assemble(
 /// Bagian anggaran yang disisihkan untuk prompt dan jawaban.
 pub const BUDGET_RESERVE: f64 = 0.10;
 
+/// Anggaran yang membuat isi payload adaptif tidak lebih mahal dari Fase 1:
+/// teks (tanpa pembersihan) ditambah satu frame per segmen pada sisi panjang
+/// 768 px (bawaan Fase 1), lalu ditambah cadangan [`BUDGET_RESERVE`].
+pub fn phase1_equivalent_budget(timeline: &Timeline, opts: &PackOptions) -> u64 {
+    let none = vec![Choice::Drop; timeline.segments.iter().map(|s| s.frames.len()).sum()];
+    // Tanpa gambar, rakitan tidak membaca file frame, jadi folder tidak dipakai.
+    let text = assemble(timeline, Path::new("."), opts, &none, false)
+        .map(|(_, st)| st.text_tokens_est)
+        .unwrap_or(0);
+    let m = &timeline.media;
+    let (w, h) = crate::frames::target_dims(m.width, m.height, crate::frames::DEFAULT_LONG_SIDE);
+    let images = estimate_image_tokens(w, h) * timeline.segments.len() as u64;
+    ((text + images) as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64
+}
+
 /// Seperti [`build_claude_request`], tetapi dipangkas agar perkiraan token
 /// masuk `budget_tokens` (dikurangi [`BUDGET_RESERVE`]): teks dulu (transkrip
 /// dibersihkan dari kata pengisi), lalu frame menurut prioritas alasannya;
@@ -517,6 +532,44 @@ mod tests {
         assert_eq!(stats.images_downscaled, 4);
         assert_eq!(stats.image_tokens_est, 4 * 209);
         assert_eq!(image_dims(&body), vec![(512, 288); 4]);
+    }
+
+    #[test]
+    fn phase1_equivalent_budget_is_text_plus_one_768_frame_per_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = budget_timeline(dir.path(), 768, 432, Profile::Cinematic);
+        // Teks Fase 1 (transkrip apa adanya) dari pembangun lama tanpa gambar.
+        let (_, old) = build_claude_request(&tl, dir.path(), &opts(0)).unwrap();
+        let want = budget_for(old.text_tokens_est + 4 * 448);
+        assert_eq!(phase1_equivalent_budget(&tl, &opts(100)), want);
+    }
+
+    #[test]
+    fn default_budget_never_costs_more_than_phase1() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tl = budget_timeline(dir.path(), 768, 432, Profile::Action);
+        // Mode adaptive: tiga frame tambahan per segmen.
+        for seg in &mut tl.segments {
+            let base = seg.frames[0].clone();
+            for k in 1..4 {
+                let mut f = base.clone();
+                f.t_s += 0.4 * k as f64;
+                f.reason = "interval_1s".into();
+                seg.frames.push(f);
+            }
+        }
+        let phase1_cost = {
+            let (_, old) = build_claude_request(&tl, dir.path(), &opts(0)).unwrap();
+            old.text_tokens_est + 4 * 448
+        };
+        let budget = phase1_equivalent_budget(&tl, &opts(100));
+        let (_, stats) = build_claude_request_budget(&tl, dir.path(), &opts(100), budget).unwrap();
+        assert!(
+            stats.image_tokens_est + stats.text_tokens_est <= phase1_cost,
+            "{stats:?}"
+        );
+        // Lebih banyak frame dari Fase 1 karena sebagian dikecilkan.
+        assert!(stats.images > 4, "{stats:?}");
     }
 
     #[test]

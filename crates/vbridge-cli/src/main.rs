@@ -93,10 +93,14 @@ enum Command {
         /// Nilai max_tokens di permintaan.
         #[arg(long, default_value_t = 4096)]
         max_tokens: u32,
-        /// Anggaran token total: teks dulu, lalu frame menurut prioritas;
-        /// resolusi diturunkan sebelum frame dibuang.
-        #[arg(long)]
+        /// Anggaran token: teks dulu, lalu frame menurut prioritas; resolusi
+        /// diturunkan sebelum frame dibuang. Bawaan untuk timeline adaptive:
+        /// setara biaya Fase 1 (teks + satu frame 768 px per segmen).
+        #[arg(long, conflicts_with = "no_budget")]
         budget: Option<u64>,
+        /// Matikan anggaran bawaan; gambar di atas --max-images dibuang merata (Fase 1).
+        #[arg(long)]
+        no_budget: bool,
         /// File JSON keluaran.
         #[arg(short, long)]
         out: PathBuf,
@@ -262,6 +266,7 @@ fn run(cli: Cli) -> Result<()> {
             max_images,
             max_tokens,
             budget,
+            no_budget,
             out,
         } => {
             let path = dir.join("timeline.json");
@@ -282,6 +287,19 @@ fn run(cli: Cli) -> Result<()> {
                 max_tokens,
                 max_images,
             };
+            // Timeline adaptive (ada profil) mendapat anggaran bawaan setara Fase 1;
+            // timeline Fase 1 tetap dikemas seperti dulu.
+            let adaptive = timeline.segments.iter().any(|s| s.profile.is_some());
+            let (budget, default_note) = match budget {
+                Some(b) => (Some(b), ""),
+                None if adaptive && !no_budget => (
+                    Some(vbridge_core::pack::phase1_equivalent_budget(
+                        &timeline, &opts,
+                    )),
+                    " setara Fase 1",
+                ),
+                None => (None, ""),
+            };
             let (body, stats) = match budget {
                 Some(b) => build_claude_request_budget(&timeline, &dir, &opts, b)?,
                 None => build_claude_request(&timeline, &dir, &opts)?,
@@ -293,7 +311,7 @@ fn run(cli: Cli) -> Result<()> {
                 .budget_tokens
                 .map(|b| {
                     format!(
-                        ", anggaran {b} token, {} gambar dikecilkan",
+                        ", anggaran {b} token{default_note}, {} gambar dikecilkan",
                         stats.images_downscaled
                     )
                 })

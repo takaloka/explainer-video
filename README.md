@@ -58,7 +58,7 @@ vbridge analyze video.mp4 -o hasil/ --whisper-model models/ggml-small.bin --lang
 vbridge pack hasil/ --model <id-model> -o hasil/payload.json \
   --prompt "Apa yang dibicarakan di menit pertama?"
 
-# Dipangkas agar perkiraan token masuk anggaran
+# Anggaran sendiri (bawaan untuk timeline adaptive: setara biaya Fase 1)
 vbridge pack hasil/ --model <id-model> -o hasil/payload.json --budget 60000
 ```
 
@@ -74,7 +74,11 @@ Opsi `analyze`:
 | `--scene-threshold` | 10 | Ambang `scdet` 0 sampai 100; makin kecil makin peka terhadap potongan |
 | `--max-segment` | 30 | Shot yang lebih panjang dipecah menjadi segmen sama panjang, masing-masing paling lama sekian detik |
 
-Opsi `pack`: `--max-images` (bawaan 100), `--max-tokens` (bawaan 4096), `--prompt`, `--budget` (opsional). Tanpa `--budget`, gambar di atas `--max-images` dibuang merata seperti Fase 1. Dengan `--budget`:
+Opsi `pack`: `--max-images` (bawaan 100), `--max-tokens` (bawaan 4096), `--prompt`, `--budget`, `--no-budget`.
+
+Anggaran bawaan: untuk timeline mode adaptive, `pack` tanpa `--budget` memakai anggaran **setara biaya Fase 1** video itu, yaitu teks ditambah satu frame per segmen pada sisi panjang 768 px (ukuran bawaan Fase 1), ditambah cadangan 10%. Jadi token per menit tidak pernah lebih tinggi dari Fase 1, tetapi isinya frame yang dipilih menurut profil; sebagian dikecilkan agar muat lebih banyak frame. Anggaran ikut panjang video, jadi tidak ada satu angka yang terlalu kecil untuk video panjang atau terlalu besar untuk klip pendek. Beri `--budget <token>` untuk anggaran lain, atau `--no-budget` untuk perilaku Fase 1 (gambar di atas `--max-images` dibuang merata). Timeline Fase 1 (`--sampler fixed`) tetap dikemas seperti dulu kecuali `--budget` diberikan.
+
+Cara kerja anggaran:
 
 1. 10% anggaran disisihkan; sisanya untuk isi permintaan (teks dan gambar). Anggaran ini hanya untuk masukan: jawaban model diatur `--max-tokens` dan tidak ikut dihitung, jadi bila anggaran dipakai sebagai batas konteks, kurangi dulu dengan `--max-tokens`.
 2. Teks masuk dulu; transkrip dibersihkan dari kata pengisi (eh, em, ehm, emm, hmm, uh, um, umm, eee) dan kata yang terulang langsung. Bila teks saja tidak muat, `pack` gagal dan menyebut anggaran minimal.
@@ -160,9 +164,9 @@ Aturan:
 ## Tes
 
 ```bash
-cargo test --workspace                                                # 199 tes (106 dari Fase 1)
-cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 206 tes
-cargo test --workspace --features vbridge-core/whisper,vbridge-cli/whisper,vbridge-core/onnx,vbridge-cli/onnx  # 209 tes
+cargo test --workspace                                                # 203 tes (106 dari Fase 1)
+cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 210 tes
+cargo test --workspace --features vbridge-core/whisper,vbridge-cli/whisper,vbridge-core/onnx,vbridge-cli/onnx  # 213 tes
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
 ```
@@ -185,12 +189,12 @@ Diukur pada video campuran 37 detik 640x360 (14 s talking head dari foto dan uca
 | Cara | Gambar | Perkiraan token per menit |
 |---|---|---|
 | Fase 1 (`--sampler fixed`, 1 frame per segmen) | 7 | 3.627 |
-| Fase 2 tanpa `--budget` | 18 | 8.807 |
+| Fase 2 bawaan (anggaran setara Fase 1, 2.489 token) | 9 (6 dikecilkan) | 3.575 |
 | Fase 2 `--budget 4000` | 15 (11 dikecilkan) | 5.751 |
-| Fase 2 `--budget 2500` | 9 (6 dikecilkan) | 3.575 |
+| Fase 2 `--no-budget` | 18 | 8.807 |
 | Sampling tetap 1 fps (pembanding dokumen) | 37 | sekitar 18.000 |
 
-Artinya: dibanding sampling tetap 1 fps, mode adaptive memakai sekitar separuh token. Dibanding Fase 1 yang hanya satu frame per segmen, mode adaptive menambah frame di tempat yang berubah (halaman baru, aksi, teks promo), jadi tokennya naik kecuali `--budget` dipakai; pada anggaran yang setara dengan Fase 1, payload berisi 9 frame terpilih, bukan 7. Bagian kedua gerbang, "jawaban tetap benar", belum diuji karena butuh mengirim payload ke model dengan kredensial pengguna.
+Artinya: dengan anggaran bawaan, token per menit sedikit di bawah Fase 1, tetapi payload berisi 9 frame terpilih (awal tiap shot, halaman teks baru, perubahan promo), bukan 7 frame di tengah segmen. Tanpa anggaran (`--no-budget`), mode adaptive memakai sekitar separuh token sampling tetap 1 fps. Bagian kedua gerbang, "jawaban tetap benar", belum diuji karena butuh mengirim payload ke model dengan kredensial pengguna.
 
 ## Yang belum
 

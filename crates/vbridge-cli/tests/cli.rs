@@ -267,3 +267,54 @@ fn onnxruntime_without_a_model_is_rejected() {
     let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
     assert!(stderr.contains("--vad-model"), "{stderr}");
 }
+
+fn tokens_per_min(stdout: &str) -> f64 {
+    let before = stdout.split(" token per menit").next().unwrap();
+    before
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .replace(',', "")
+        .parse()
+        .unwrap()
+}
+
+fn analyze_and_pack(video: &str, sampler: &str, pack_args: &[&str]) -> String {
+    let out = tempfile::tempdir().unwrap();
+    vbridge()
+        .arg("analyze")
+        .arg(fixture(video))
+        .arg("-o")
+        .arg(out.path())
+        .args(["--sampler", sampler])
+        .assert()
+        .success();
+    let p = vbridge()
+        .arg("pack")
+        .arg(out.path())
+        .args(["--model", "m", "-o"])
+        .arg(out.path().join("p.json"))
+        .args(pack_args)
+        .assert()
+        .success();
+    String::from_utf8_lossy(&p.get_output().stdout).to_string()
+}
+
+#[test]
+fn adaptive_pack_defaults_to_phase1_cost() {
+    let adaptive = analyze_and_pack("pan.mp4", "adaptive", &[]);
+    let fixed = analyze_and_pack("pan.mp4", "fixed", &[]);
+    assert!(adaptive.contains("setara Fase 1"), "{adaptive}");
+    assert!(!fixed.contains("anggaran"), "{fixed}");
+    assert!(
+        tokens_per_min(&adaptive) <= tokens_per_min(&fixed),
+        "{adaptive}\n{fixed}"
+    );
+}
+
+#[test]
+fn no_budget_flag_turns_the_default_off() {
+    let s = analyze_and_pack("pan.mp4", "adaptive", &["--no-budget"]);
+    assert!(!s.contains("anggaran"), "{s}");
+    assert!(s.contains("(0 dibuang)"), "{s}");
+}
