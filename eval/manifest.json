@@ -1,0 +1,121 @@
+{
+  "note": "Set video uji asli untuk kalibrasi dan gerbang. Video tidak disimpan di repositori; letaknya di test-videos/ folder proyek. Dipilih dari sumber yang bisa diunduh dari lingkungan pengembangan (Wikimedia Commons, Pexels, download.blender.org dan huggingface.co diblokir).",
+  "root": "/mnt/project-files/test-videos",
+  "videos": [
+    {
+      "id": "bbb",
+      "path": "real/bbb.mp4",
+      "split": "calib",
+      "kind": "film animasi, musik, tanpa dialog",
+      "duration_s": 60.1,
+      "source": "https://raw.githubusercontent.com/mediaelement/mediaelement-files/master/big_buck_bunny.mp4",
+      "license": "CC BY 3.0, (c) Blender Foundation, peach.blender.org (Big Buck Bunny, 60 s pertama)",
+      "sha256": "f8ac7ab850fef5a0378891599a528a23bafe698b71e13b52325aa13ff8157ab7"
+    },
+    {
+      "id": "chrome",
+      "path": "real/chrome.webm",
+      "split": "calib",
+      "kind": "iklan stop-motion dan grafis, musik, potongan cepat",
+      "duration_s": 30.0,
+      "source": "https://raw.githubusercontent.com/webrtc/samples/gh-pages/src/video/chrome.webm",
+      "license": "BSD-3-Clause (repositori webrtc/samples); isi iklan milik Google",
+      "sha256": "6bc5d8ec77effcbe6b5de12bf272a423e3d055ba5eb5fa2066e5d0e3e399efaf"
+    },
+    {
+      "id": "classroom",
+      "path": "real/classroom.mp4",
+      "split": "calib",
+      "kind": "kamera diam, ruang kelas, orang bergerak, tanpa audio",
+      "duration_s": 32.8,
+      "source": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/classroom.mp4",
+      "license": "CC BY 4.0, Intel IoT DevKit sample-videos",
+      "sha256": "261864a8deebd9a78c39a2647ebc63b518b9a28b1020bbcca39f01728f765dc8"
+    },
+    {
+      "id": "headpose",
+      "path": "real/headpose.mp4",
+      "split": "calib",
+      "kind": "dua wajah, kamera diam, audio hening",
+      "duration_s": 60.0,
+      "source": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/head-pose-face-detection-female-and-male.mp4 (0-60 s)",
+      "license": "CC BY 4.0, Intel IoT DevKit sample-videos",
+      "sha256": "a0210874fdb9215fc3da9d7e7229c54bf31bdde3dab7faa4d88fd1ecbfcb3035"
+    },
+    {
+      "id": "store-aisle",
+      "path": "real/store-aisle.mp4",
+      "split": "calib",
+      "kind": "kamera diam dari atas, orang berjalan",
+      "duration_s": 60.0,
+      "source": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/store-aisle-detection.mp4 (0-60 s)",
+      "license": "CC BY 4.0, Intel IoT DevKit sample-videos",
+      "sha256": "9c1e60cb0007c3e20c9f9b4ef319f48113832828a5a8b707b459f45262d0a5ae"
+    },
+    {
+      "id": "screencast",
+      "path": "real/screencast.mp4",
+      "split": "calib",
+      "kind": "rekaman layar terminal asli (asciinema, dirender agg), teks bergulir",
+      "duration_s": 37.3,
+      "source": "dibuat sendiri: sesi bash asli di repositori video-bridge direkam asciinema 2 lalu dirender agg 1.9",
+      "license": "buatan sendiri, bebas dipakai",
+      "sha256": "7f82484e6e4c17c691b386b0032f54ec10c780ce5649729cdb39d479668c2b5f"
+    },
+    {
+      "id": "talk-2spk",
+      "path": "real/talk-2spk.mp4",
+      "split": "calib",
+      "kind": "gabungan: video dua wajah asli + audio rapat dua pembicara asli (tidak sinkron bibir)",
+      "duration_s": 30.0,
+      "source": "video head-pose-face-detection-female-and-male.mp4 60-90 s + audio https://raw.githubusercontent.com/pyannote/pyannote-audio/develop/tutorials/assets/sample.wav",
+      "license": "video CC BY 4.0 (Intel); audio dari tutorial pyannote-audio (MIT), cuplikan korpus rapat AMI (CC BY 4.0)",
+      "sha256": "aa274e7e9763ec6720ec6d56e946fb777465dac50fdf90bc4a2513ce35034883"
+    },
+    {
+      "id": "driver",
+      "path": "real/driver.mp4",
+      "split": "holdout",
+      "kind": "kamera terpasang di mobil, pengemudi, cahaya berubah, potongan antar klip mirip",
+      "duration_s": 60.0,
+      "source": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/driver-action-recognition.mp4 (0-60 s)",
+      "license": "CC BY 4.0, Intel IoT DevKit sample-videos",
+      "sha256": "a2b7610fb89ca18b548b177fe678b9e33a44dc803224bc52356552d44e3434f2"
+    },
+    {
+      "id": "face-walking",
+      "path": "real/face-walking.mp4",
+      "split": "holdout",
+      "kind": "kamera diam di lorong, orang berjalan mendekat lalu pergi",
+      "duration_s": 60.0,
+      "source": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/face-demographics-walking-and-pause.mp4 (0-60 s)",
+      "license": "CC BY 4.0, Intel IoT DevKit sample-videos",
+      "sha256": "18a8d3be8e3ccab540754f2d71eeb144b28e08dd9e9c37fe0e9849d48f63fb82"
+    },
+    {
+      "id": "person-bicycle-car",
+      "path": "real/person-bicycle-car.mp4",
+      "split": "holdout",
+      "kind": "kamera pengawas diam, orang, mobil, sepeda lewat",
+      "duration_s": 53.9,
+      "source": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/person-bicycle-car-detection.mp4",
+      "license": "CC BY 4.0, Intel IoT DevKit sample-videos",
+      "sha256": "ef8e5e44a1708d00c1232caaf06ae85b491cd31c4ca5f01870e3e81eff890039"
+    },
+    {
+      "id": "talk-jfk",
+      "path": "real/talk-jfk.mp4",
+      "split": "holdout",
+      "kind": "gabungan: satu wajah asli menghadap kamera + pidato asli satu pembicara (tidak sinkron bibir)",
+      "duration_s": 11.0,
+      "source": "video face-demographics-walking-and-pause.mp4 7,5-18,5 s + audio https://raw.githubusercontent.com/ggml-org/whisper.cpp/master/samples/jfk.wav",
+      "license": "video CC BY 4.0 (Intel); audio pidato pelantikan J.F. Kennedy 1961, domain publik",
+      "sha256": "e36ac5b5c425be8042973e2d0ca490af6883b4ebfaf010ca83b693f3d09340ec"
+    }
+  ],
+  "missing": [
+    "ucapan bahasa Indonesia berlisensi bebas (tidak ada sumber yang bisa diunduh)",
+    "rekaman layar aplikasi grafis (hanya terminal)",
+    "talking head asli dengan suara sinkron (diganti dua video gabungan)"
+  ]
+}
