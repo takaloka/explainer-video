@@ -3,6 +3,7 @@
 mod adaptive;
 pub mod audio;
 pub mod budget;
+pub mod cache;
 pub mod camera;
 pub mod cmd;
 pub mod diarize;
