@@ -21,6 +21,12 @@ pub const END_MARGIN_S: f64 = 1.0;
 /// Jarak minimal frame puncak objek ke frame lain.
 pub const OBJECT_MIN_GAP_S: f64 = 1.0;
 
+/// Frame proxy dengan kepadatan tepi di bawah ini dianggap kosong (layar
+/// terminal yang hanya berisi kursor: 0,001; terminal berteks 0,03 ke atas;
+/// rekaman kamera di set asli 0,013 ke atas, kecuali langit lembut,
+/// dinding polos dan frame kabur).
+pub const BLANK_EDGES: f32 = 0.005;
+
 /// Jarak minimal dua frame perubahan pada motion graphics (maksimal 3 fps).
 pub const MG_MIN_GAP_S: f64 = 1.0 / 3.0;
 
@@ -205,6 +211,20 @@ pub fn plan_picks(
             v
         }
     };
+
+    // Frame kosong mengalah pada frame berisi di shot yang sama; shot yang
+    // seluruhnya kosong tetap mendapat frame-nya.
+    if !stats.is_empty() {
+        let edges_at = |t: f64| {
+            stats
+                .iter()
+                .min_by(|a, b| (a.t_s - t).abs().total_cmp(&(b.t_s - t).abs()))
+                .map_or(0.0, |f| f.edges)
+        };
+        if picks.iter().any(|p| edges_at(p.t_s) >= BLANK_EDGES) {
+            picks.retain(|p| edges_at(p.t_s) >= BLANK_EDGES);
+        }
+    }
 
     // Buang frame yang nyaris sama dengan frame berprioritas sama atau lebih tinggi.
     if !stats.is_empty() {
@@ -480,6 +500,32 @@ mod tests {
         with_objects(&mut st, &[(18, 0.1), (19, 0.13), (20, 0.11)]);
         let p = plan_picks(0.0, 16.0, Profile::Cinematic, &st, 16.0);
         assert_eq!(times(&p), vec![(0.5, "awal_shot"), (4.75, "puncak_objek")]);
+    }
+
+    #[test]
+    fn blank_frames_give_way_to_frames_with_content() {
+        // Rekaman terminal asli: 0..5 s layar kosong (hanya kursor), lalu
+        // perintah muncul. Frame awal yang kosong dulu menjadi satu-satunya
+        // gambar di payload.
+        let mut st = stats(12.0, &[(8.0, 0.05)]);
+        for f in &mut st {
+            f.edges = if f.t_s < 5.0 { 0.001 } else { 0.04 };
+        }
+        let p = plan_picks(0.0, 12.0, Profile::ScreenRecording, &st, 12.0);
+        assert_eq!(
+            times(&p),
+            vec![(5.5, "interval_5s"), (8.0, "perubahan_visual")]
+        );
+    }
+
+    #[test]
+    fn a_shot_that_is_all_blank_keeps_its_frames() {
+        let mut st = stats(12.0, &[(8.0, 0.05)]);
+        for f in &mut st {
+            f.edges = 0.001;
+        }
+        let p = plan_picks(0.0, 12.0, Profile::ScreenRecording, &st, 12.0);
+        assert_eq!(p.first().map(|x| x.reason), Some("awal_shot"));
     }
 
     #[test]
