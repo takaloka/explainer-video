@@ -24,6 +24,8 @@ pub mod sampler;
 pub mod shots;
 #[cfg(feature = "onnx")]
 pub mod silero;
+#[cfg(feature = "onnx")]
+pub mod speaker_onnx;
 pub mod timeline;
 pub mod transcribe;
 pub mod vad;
