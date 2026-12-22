@@ -549,3 +549,11 @@ fn zero_speakers_is_rejected() {
     .unwrap_err();
     assert!(err.to_string().contains("pembicara"), "{err}");
 }
+
+#[test]
+fn motion_graphics_has_no_camera_sentence() {
+    // Teks promo yang bergerak bukan gerak kamera.
+    let (a, _o) = run("promo.mp4", &Engines::default());
+    assert_eq!(profiles(&a.timeline), vec![Profile::MotionGraphics]);
+    assert_eq!(a.timeline.segments[0].camera, None);
+}

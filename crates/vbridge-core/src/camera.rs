@@ -32,6 +32,8 @@ pub const ZOOM_FAST: f32 = 0.10;
 pub const ROLL_MIN: f32 = 3.0;
 /// Median |laju − laju dihaluskan| (lebar/detik) mulai disebut goyang.
 pub const SHAKE_MIN: f32 = 0.05;
+/// Durasi pasang terukur minimal agar segmen yang sebagian besar polos tetap dideskripsikan.
+pub const MIN_KNOWN_S: f64 = 2.0;
 /// Run label yang lebih pendek dari ini digabung ke tetangganya.
 pub const MIN_RUN_S: f64 = 1.0;
 /// Objek disebut bila ada di porsi pasang valid sebanyak ini.
@@ -184,7 +186,10 @@ pub fn describe(
         .filter(|s| s.m.valid >= MIN_VALID)
         .collect();
     let objects = describe_objects(&known, w, h);
-    if known.is_empty() || known.len() * 2 < inside.len() {
+    // Cukup bila separuh pasang terukur, atau bila bagian terukur sendiri
+    // cukup panjang (misalnya potongan ke layar polos yang tidak terdeteksi).
+    let min_known = (MIN_KNOWN_S * PROXY_FPS).round() as usize;
+    if known.is_empty() || (known.len() * 2 < inside.len() && known.len() < min_known) {
         return MotionText {
             camera: None,
             objects,
@@ -454,6 +459,22 @@ mod tests {
             ..m(0.0, 0.0, 1.0)
         });
         assert_eq!(cam(&s, 0.0, 4.0), None);
+    }
+
+    #[test]
+    fn measured_part_of_a_mostly_flat_segment_is_still_described() {
+        // 3 s geser bertekstur, lalu 5 s layar polos (seperti potongan yang tak terdeteksi).
+        let s = seq(0.0, 32, |i| {
+            if i < 12 {
+                m(-6.0, 0.0, 1.0)
+            } else {
+                GlobalMotion {
+                    valid: 0.0,
+                    ..m(0.0, 0.0, 1.0)
+                }
+            }
+        });
+        assert_eq!(cam(&s, 0.0, 8.0).as_deref(), Some("geser ke kanan"));
     }
 
     #[test]

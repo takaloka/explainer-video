@@ -141,16 +141,21 @@ pub(crate) fn run(
     let motion: Vec<MotionText> = windows
         .iter()
         .map(|win| {
-            let screen =
-                profiles[shot_index(&visual.shots, win.shot_id)] == Profile::ScreenRecording;
-            describe_motion(
+            let profile = profiles[shot_index(&visual.shots, win.shot_id)];
+            let screen = profile == Profile::ScreenRecording;
+            let mut text = describe_motion(
                 &samples,
                 win.start_s,
                 win.end_s,
                 pw as usize,
                 ph as usize,
                 screen,
-            )
+            );
+            // Motion graphics tidak punya kamera: geraknya adalah animasi.
+            if profile == Profile::MotionGraphics {
+                text.camera = None;
+            }
+            text
         })
         .collect();
 
