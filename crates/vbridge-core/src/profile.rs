@@ -1,0 +1,290 @@
+//! M5 Klasifikasi: profil per shot dari fitur audio dan visual (aturan, tanpa model).
+//!
+//! Angka ambang adalah titik awal dari dokumen arsitektur dan kalibrasi pada
+//! video uji sintetis; perlu dikalibrasi ulang dengan video asli per jenis.
+
+use serde::{Deserialize, Serialize};
+
+use crate::faces::FaceStats;
+use crate::visual::VisualStats;
+
+/// Profil isi satu shot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    TalkingHead,
+    Cinematic,
+    MotionGraphics,
+    ScreenRecording,
+    Action,
+    Music,
+}
+
+impl Profile {
+    /// Sisi panjang frame untuk profil ini.
+    pub fn long_side(self) -> u32 {
+        match self {
+            Profile::TalkingHead => 512,
+            Profile::Cinematic | Profile::Music => 768,
+            Profile::MotionGraphics => 1024,
+            Profile::ScreenRecording => 1280,
+            Profile::Action => 640,
+        }
+    }
+}
+
+/// Rasio bicara di bawah ini dianggap tanpa ucapan (musik).
+pub const MUSIC_MAX_SPEECH: f32 = 0.1;
+/// Audio musik minimal sekeras ini (RMS dBFS).
+pub const MUSIC_MIN_DBFS: f32 = -30.0;
+/// Gerak di bawah ini dianggap diam (rekaman layar).
+pub const SCREEN_MAX_MOTION: f32 = 0.006;
+/// Rentang kepadatan tepi yang dianggap teks; di atas batas atas biasanya
+/// tekstur atau derau, bukan teks.
+pub const TEXT_MIN: f32 = 0.06;
+pub const TEXT_MAX: f32 = 0.35;
+/// Talking head: rasio bicara minimal, gerak maksimal, luas wajah minimal,
+/// dan panjang shot minimal bila wajah tidak diketahui.
+pub const TALK_MIN_SPEECH: f32 = 0.6;
+pub const TALK_MAX_MOTION: f32 = 0.03;
+pub const TALK_MIN_FACE_AREA: f32 = 0.04;
+pub const TALK_MIN_SHOT_S: f64 = 8.0;
+/// Motion graphics: porsi frame berubah minimal.
+pub const MG_MIN_CHANGE: f32 = 0.5;
+/// Aksi: gerak minimal.
+pub const ACTION_MIN_MOTION: f32 = 0.08;
+
+/// Fitur satu shot untuk klasifikasi.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ShotFeatures {
+    pub duration_s: f64,
+    pub visual: VisualStats,
+    /// `None` bila detektor wajah tidak dipakai.
+    pub faces: Option<FaceStats>,
+    /// `None` bila tidak ada audio.
+    pub speech_ratio: Option<f32>,
+    /// RMS audio dalam shot; `None` bila tidak ada audio.
+    pub audio_dbfs: Option<f32>,
+}
+
+/// Tentukan profil satu shot dengan aturan berurutan dokumen arsitektur.
+pub fn classify(f: &ShotFeatures) -> Profile {
+    let v = &f.visual;
+    let texty = (TEXT_MIN..=TEXT_MAX).contains(&v.text_density);
+    let screen = v.motion < SCREEN_MAX_MOTION && texty;
+    let graphics = texty && v.change_rate >= MG_MIN_CHANGE;
+    let action = v.motion >= ACTION_MIN_MOTION;
+    let visual_rule = if screen {
+        Some(Profile::ScreenRecording)
+    } else if graphics {
+        Some(Profile::MotionGraphics)
+    } else if action {
+        Some(Profile::Action)
+    } else {
+        None
+    };
+
+    // 1. Tanpa ucapan dan audio keras: musik, kecuali aturan visual cocok.
+    if let (Some(speech), Some(db)) = (f.speech_ratio, f.audio_dbfs)
+        && speech < MUSIC_MAX_SPEECH
+        && db >= MUSIC_MIN_DBFS
+    {
+        return visual_rule.unwrap_or(Profile::Music);
+    }
+    // 2. Diam dan padat teks.
+    if screen {
+        return Profile::ScreenRecording;
+    }
+    // 3. Satu wajah besar yang berbicara dengan gerak rendah.
+    let speaking = f.speech_ratio.is_some_and(|s| s > TALK_MIN_SPEECH);
+    let face_ok = match f.faces {
+        Some(fs) => fs.faces == 1 && fs.largest_area >= TALK_MIN_FACE_AREA,
+        None => f.duration_s > TALK_MIN_SHOT_S,
+    };
+    if speaking && v.motion < TALK_MAX_MOTION && face_ok {
+        return Profile::TalkingHead;
+    }
+    // 4, 5, 6.
+    visual_rule.unwrap_or(Profile::Cinematic)
+}
+
+/// Profil dominan: bobot total durasi tertinggi; seri dipecah urutan enum.
+pub fn dominant(items: &[(Profile, f64)]) -> Option<Profile> {
+    let mut totals: std::collections::BTreeMap<Profile, f64> = std::collections::BTreeMap::new();
+    for (p, d) in items {
+        *totals.entry(*p).or_default() += d.max(0.0);
+    }
+    // BTreeMap berurutan enum; max_by memilih yang terakhir bila seri, jadi balik urutannya.
+    totals
+        .into_iter()
+        .rev()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(p, _)| p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feat(motion: f32, change: f32, text: f32) -> ShotFeatures {
+        ShotFeatures {
+            duration_s: 5.0,
+            visual: VisualStats {
+                motion,
+                change_rate: change,
+                text_density: text,
+            },
+            faces: None,
+            speech_ratio: Some(0.3),
+            audio_dbfs: Some(-25.0),
+        }
+    }
+
+    fn with_audio(mut f: ShotFeatures, speech: f32, db: f32) -> ShotFeatures {
+        f.speech_ratio = Some(speech);
+        f.audio_dbfs = Some(db);
+        f
+    }
+
+    fn one_face(area: f32) -> Option<FaceStats> {
+        Some(FaceStats {
+            faces: 1,
+            largest_area: area,
+        })
+    }
+
+    #[test]
+    fn quiet_steady_music_is_music() {
+        let f = with_audio(feat(0.02, 0.2, 0.01), 0.0, -20.0);
+        assert_eq!(classify(&f), Profile::Music);
+    }
+
+    #[test]
+    fn soft_background_without_speech_is_not_music() {
+        let f = with_audio(feat(0.02, 0.2, 0.01), 0.0, -45.0);
+        assert_eq!(classify(&f), Profile::Cinematic);
+    }
+
+    #[test]
+    fn music_with_visual_text_motion_is_motion_graphics() {
+        let f = with_audio(feat(0.05, 1.0, 0.08), 0.0, -15.0);
+        assert_eq!(classify(&f), Profile::MotionGraphics);
+    }
+
+    #[test]
+    fn still_text_is_screen_recording() {
+        assert_eq!(classify(&feat(0.001, 0.0, 0.1)), Profile::ScreenRecording);
+    }
+
+    #[test]
+    fn still_noise_texture_is_not_screen_recording() {
+        assert_eq!(classify(&feat(0.001, 0.0, 0.5)), Profile::Cinematic);
+    }
+
+    #[test]
+    fn one_large_face_speaking_is_talking_head() {
+        let mut f = with_audio(feat(0.01, 0.0, 0.02), 0.9, -20.0);
+        f.faces = one_face(0.1);
+        assert_eq!(classify(&f), Profile::TalkingHead);
+    }
+
+    #[test]
+    fn two_faces_is_not_talking_head() {
+        let mut f = with_audio(feat(0.01, 0.0, 0.02), 0.9, -20.0);
+        f.faces = Some(FaceStats {
+            faces: 2,
+            largest_area: 0.1,
+        });
+        assert_eq!(classify(&f), Profile::Cinematic);
+    }
+
+    #[test]
+    fn tiny_face_is_not_talking_head() {
+        let mut f = with_audio(feat(0.01, 0.0, 0.02), 0.9, -20.0);
+        f.faces = one_face(0.01);
+        assert_eq!(classify(&f), Profile::Cinematic);
+    }
+
+    #[test]
+    fn unknown_faces_need_a_long_calm_speaking_shot() {
+        let mut f = with_audio(feat(0.01, 0.0, 0.02), 0.9, -20.0);
+        f.duration_s = 9.0;
+        assert_eq!(classify(&f), Profile::TalkingHead);
+        f.duration_s = 6.0;
+        assert_eq!(classify(&f), Profile::Cinematic);
+    }
+
+    #[test]
+    fn changing_text_is_motion_graphics() {
+        assert_eq!(classify(&feat(0.05, 0.8, 0.08)), Profile::MotionGraphics);
+    }
+
+    #[test]
+    fn high_motion_is_action() {
+        assert_eq!(classify(&feat(0.15, 1.0, 0.02)), Profile::Action);
+    }
+
+    #[test]
+    fn everything_else_is_cinematic() {
+        assert_eq!(classify(&feat(0.04, 0.6, 0.03)), Profile::Cinematic);
+    }
+
+    #[test]
+    fn no_audio_still_gets_a_visual_profile() {
+        let mut f = feat(0.001, 0.0, 0.1);
+        f.speech_ratio = None;
+        f.audio_dbfs = None;
+        assert_eq!(classify(&f), Profile::ScreenRecording);
+        let mut g = feat(0.2, 1.0, 0.01);
+        g.speech_ratio = None;
+        g.audio_dbfs = None;
+        assert_eq!(classify(&g), Profile::Action);
+    }
+
+    #[test]
+    fn dominant_weights_by_duration() {
+        let items = [
+            (Profile::Action, 2.0),
+            (Profile::TalkingHead, 5.0),
+            (Profile::Action, 2.5),
+        ];
+        assert_eq!(dominant(&items), Some(Profile::TalkingHead));
+        assert_eq!(
+            dominant(&[(Profile::Music, 1.0), (Profile::Cinematic, 1.0)]),
+            Some(Profile::Cinematic)
+        );
+        assert_eq!(dominant(&[]), None);
+    }
+
+    #[test]
+    fn profile_json_names_and_long_sides() {
+        let names: Vec<String> = [
+            Profile::TalkingHead,
+            Profile::Cinematic,
+            Profile::MotionGraphics,
+            Profile::ScreenRecording,
+            Profile::Action,
+            Profile::Music,
+        ]
+        .iter()
+        .map(|p| serde_json::to_string(p).unwrap())
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "\"talking_head\"",
+                "\"cinematic\"",
+                "\"motion_graphics\"",
+                "\"screen_recording\"",
+                "\"action\"",
+                "\"music\""
+            ]
+        );
+        assert_eq!(Profile::TalkingHead.long_side(), 512);
+        assert_eq!(Profile::Cinematic.long_side(), 768);
+        assert_eq!(Profile::MotionGraphics.long_side(), 1024);
+        assert_eq!(Profile::ScreenRecording.long_side(), 1280);
+        assert_eq!(Profile::Action.long_side(), 640);
+        assert_eq!(Profile::Music.long_side(), 768);
+    }
+}
