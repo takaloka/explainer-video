@@ -10,6 +10,7 @@ pub mod probe;
 pub mod shots;
 pub mod timeline;
 pub mod transcribe;
+pub mod vad;
 #[cfg(feature = "whisper")]
 pub mod whisper;
 
