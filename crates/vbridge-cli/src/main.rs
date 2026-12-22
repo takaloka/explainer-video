@@ -111,6 +111,7 @@ fn run(cli: Cli) -> Result<()> {
                 long_side,
                 scene_threshold,
                 max_segment_s: max_segment,
+                ..AnalyzeOptions::default()
             };
             let a = analyze(&video, &out, &opts, transcriber.as_deref())
                 .with_context(|| format!("gagal menganalisis {}", video.display()))?;
@@ -120,6 +121,7 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 TranscriptStatus::NoAudio => "tidak ada audio".to_string(),
                 TranscriptStatus::Silent => "audio hening, Whisper dilewati".to_string(),
+                TranscriptStatus::NoSpeech => "tidak ada ucapan, Whisper dilewati".to_string(),
                 TranscriptStatus::Done(n) => format!("{n} potongan ucapan"),
             };
             println!(

@@ -1,0 +1,291 @@
+//! Mode adaptive (Fase 2) dari ujung ke ujung.
+
+mod common;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use common::fixture;
+use vbridge_core::Result;
+use vbridge_core::faces::{FaceBox, FaceDetector};
+use vbridge_core::pipeline::{Analysis, AnalyzeOptions, Engines, TranscriptStatus, analyze_with};
+use vbridge_core::profile::Profile;
+use vbridge_core::timeline::Timeline;
+use vbridge_core::transcribe::{Transcriber, TranscriptSegment};
+
+fn adaptive() -> AnalyzeOptions {
+    AnalyzeOptions {
+        adaptive: true,
+        ..AnalyzeOptions::default()
+    }
+}
+
+fn run(name: &str, engines: &Engines) -> (Analysis, tempfile::TempDir) {
+    let out = tempfile::tempdir().unwrap();
+    let a = analyze_with(&fixture(name), out.path(), &adaptive(), engines).unwrap();
+    (a, out)
+}
+
+fn profiles(tl: &Timeline) -> Vec<Profile> {
+    tl.segments.iter().map(|s| s.profile.unwrap()).collect()
+}
+
+/// Detektor palsu yang selalu melihat `n` wajah seluas 0,1 frame.
+struct Faces(usize);
+
+impl FaceDetector for Faces {
+    fn detect(&self, _rgb: &[u8], _w: u32, _h: u32) -> Result<Vec<FaceBox>> {
+        Ok((0..self.0)
+            .map(|i| {
+                let x = 0.05 + 0.4 * i as f32;
+                FaceBox {
+                    x1: x,
+                    y1: 0.2,
+                    x2: x + 0.25,
+                    y2: 0.6,
+                    score: 0.99,
+                }
+            })
+            .collect())
+    }
+}
+
+struct Counting(AtomicUsize);
+
+impl Transcriber for Counting {
+    fn transcribe(&self, _pcm: &[f32]) -> Result<Vec<TranscriptSegment>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![TranscriptSegment {
+            start_s: 1.5,
+            end_s: 3.0,
+            speaker: None,
+            text: "halo".into(),
+        }])
+    }
+}
+
+#[test]
+fn fixed_mode_is_unchanged() {
+    let out = tempfile::tempdir().unwrap();
+    let a = analyze_with(
+        &fixture("three_scenes.mp4"),
+        out.path(),
+        &AnalyzeOptions::default(),
+        &Engines::default(),
+    )
+    .unwrap();
+    assert_eq!(a.timeline.version, "0.1");
+    assert!(a.timeline.media.dominant_profile.is_none());
+    assert!(
+        a.timeline
+            .segments
+            .iter()
+            .all(|s| s.profile.is_none() && s.features.is_none())
+    );
+    assert_eq!(a.timeline.segments[0].frames[0].path, "frames/000000.jpg");
+}
+
+#[test]
+fn adaptive_three_scenes_are_music_with_one_frame_each() {
+    let (a, out) = run("three_scenes.mp4", &Engines::default());
+    let tl = &a.timeline;
+    assert_eq!(tl.version, "0.2");
+    assert_eq!(tl.segments.len(), 3);
+    // Sinus 440 Hz stabil tanpa ucapan dan gambar tanpa teks yang berubah: musik.
+    assert_eq!(profiles(tl), vec![Profile::Music; 3]);
+    assert_eq!(tl.media.dominant_profile, Some(Profile::Music));
+    for seg in &tl.segments {
+        assert_eq!(seg.frames.len(), 1, "{seg:?}");
+        assert_eq!(seg.frames[0].reason, "tengah_shot");
+        let f = seg.features.unwrap();
+        assert_eq!(f.speech_ratio, Some(0.0));
+        assert_eq!(f.faces, None);
+        assert!(out.path().join(&seg.frames[0].path).is_file());
+    }
+    assert_eq!(tl.segments[1].frames[0].path, "frames/000001_00.jpg");
+    let json = std::fs::read_to_string(out.path().join("timeline.json")).unwrap();
+    assert!(json.contains("\"dominant_profile\": \"music\""), "{json}");
+    assert!(!json.contains("null"));
+}
+
+#[test]
+fn text_page_is_screen_recording_with_frames_at_each_change() {
+    let (a, _out) = run("text_page.mp4", &Engines::default());
+    let tl = &a.timeline;
+    assert!(
+        profiles(tl).iter().all(|p| *p == Profile::ScreenRecording),
+        "{tl:?}"
+    );
+    let ts: Vec<f64> = tl
+        .segments
+        .iter()
+        .flat_map(|s| s.frames.iter().map(|f| f.t_s))
+        .collect();
+    for change in [3.0, 6.0] {
+        assert!(
+            ts.iter().any(|t| (change..change + 0.6).contains(t)),
+            "{change}: {ts:?}"
+        );
+    }
+    // Profil rekaman layar memakai 1280 px, tetapi video 320 px tidak diperbesar.
+    assert!(
+        tl.segments
+            .iter()
+            .flat_map(|s| &s.frames)
+            .all(|f| (f.w, f.h) == (320, 240))
+    );
+}
+
+#[test]
+fn pan_is_action_with_a_frame_every_second() {
+    let (a, _out) = run("pan.mp4", &Engines::default());
+    let tl = &a.timeline;
+    assert_eq!(profiles(tl), vec![Profile::Action]);
+    let reasons: Vec<&str> = tl.segments[0]
+        .frames
+        .iter()
+        .map(|f| f.reason.as_str())
+        .collect();
+    assert_eq!(
+        reasons.iter().filter(|r| **r == "interval_1s").count(),
+        3,
+        "{reasons:?}"
+    );
+    assert_eq!(reasons[0], "awal_shot");
+}
+
+#[test]
+fn talking_head_needs_one_large_face() {
+    let one = Faces(1);
+    let (a, _o) = run(
+        "speech.mp4",
+        &Engines {
+            faces: Some(&one),
+            ..Engines::default()
+        },
+    );
+    assert_eq!(profiles(&a.timeline), vec![Profile::TalkingHead]);
+    let f = a.timeline.segments[0].features.unwrap();
+    assert_eq!(f.faces, Some(1));
+    assert!(f.speech_ratio.unwrap() > 0.6, "{f:?}");
+    assert_eq!(a.timeline.segments[0].frames[0].w, 320);
+
+    let two = Faces(2);
+    let (b, _o) = run(
+        "speech.mp4",
+        &Engines {
+            faces: Some(&two),
+            ..Engines::default()
+        },
+    );
+    assert_eq!(profiles(&b.timeline), vec![Profile::Cinematic]);
+}
+
+#[test]
+fn every_window_gets_a_frame() {
+    let (a, _o) = run("long_shot.mp4", &Engines::default());
+    assert_eq!(a.timeline.segments.len(), 3);
+    assert!(
+        a.timeline.segments.iter().all(|s| !s.frames.is_empty()),
+        "{:?}",
+        a.timeline
+    );
+}
+
+#[test]
+fn picks_stay_inside_the_video_when_audio_is_longer() {
+    let (a, _o) = run("short_video.mp4", &Engines::default());
+    let tl = &a.timeline;
+    assert!((tl.segments.last().unwrap().end_s - 6.0).abs() < 0.1);
+    assert!(tl.segments.iter().all(|s| !s.frames.is_empty()));
+    assert!(
+        tl.segments
+            .iter()
+            .flat_map(|s| &s.frames)
+            .all(|f| f.t_s < 2.0),
+        "{tl:?}"
+    );
+}
+
+#[test]
+fn no_audio_has_no_speech_ratio() {
+    let (a, _o) = run("no_audio.mp4", &Engines::default());
+    let f = a.timeline.segments[0].features.unwrap();
+    assert_eq!(f.speech_ratio, None);
+    assert_eq!(a.transcript, TranscriptStatus::NoAudio);
+}
+
+#[test]
+fn whisper_runs_only_when_vad_hears_speech() {
+    let t = Counting(AtomicUsize::new(0));
+    let engines = Engines {
+        transcriber: Some(&t),
+        ..Engines::default()
+    };
+    let (a, _o) = run("chord.mp4", &engines);
+    assert_eq!(a.transcript, TranscriptStatus::NoSpeech);
+    assert_eq!(t.0.load(Ordering::SeqCst), 0);
+    let (b, _o) = run("speech.mp4", &engines);
+    assert_eq!(b.transcript, TranscriptStatus::Done(1));
+    assert_eq!(t.0.load(Ordering::SeqCst), 1);
+    assert_eq!(b.timeline.segments[0].transcript[0].text, "halo");
+}
+
+#[test]
+fn rerun_cleans_old_frames_of_both_modes() {
+    let out = tempfile::tempdir().unwrap();
+    let frames = out.path().join("frames");
+    std::fs::create_dir_all(&frames).unwrap();
+    std::fs::write(frames.join("catatan.txt"), "milik pengguna").unwrap();
+    std::fs::write(frames.join("000099.jpg"), "lama").unwrap();
+    analyze_with(
+        &fixture("pan.mp4"),
+        out.path(),
+        &adaptive(),
+        &Engines::default(),
+    )
+    .unwrap();
+    let a = analyze_with(
+        &fixture("no_audio.mp4"),
+        out.path(),
+        &adaptive(),
+        &Engines::default(),
+    )
+    .unwrap();
+    let mut on_disk: Vec<String> = std::fs::read_dir(&frames)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    on_disk.sort();
+    let mut want: Vec<String> = a
+        .timeline
+        .segments
+        .iter()
+        .flat_map(|s| {
+            s.frames
+                .iter()
+                .map(|f| f.path.trim_start_matches("frames/").to_string())
+        })
+        .collect();
+    want.push("catatan.txt".into());
+    want.sort();
+    assert_eq!(on_disk, want);
+}
+
+#[test]
+fn fixed_long_side_overrides_profile_sizes() {
+    let out = tempfile::tempdir().unwrap();
+    let opts = AnalyzeOptions {
+        adaptive: true,
+        fixed_long_side: true,
+        long_side: 160,
+        ..AnalyzeOptions::default()
+    };
+    let a = analyze_with(&fixture("pan.mp4"), out.path(), &opts, &Engines::default()).unwrap();
+    assert!(
+        a.timeline
+            .segments
+            .iter()
+            .flat_map(|s| &s.frames)
+            .all(|f| (f.w, f.h) == (160, 120))
+    );
+}

@@ -1,5 +1,6 @@
 //! Fase 1 bridge video ke token.
 
+mod adaptive;
 pub mod audio;
 pub mod cmd;
 pub mod error;

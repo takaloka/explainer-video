@@ -1,0 +1,336 @@
+//! Mode adaptive (Fase 2): profil per shot, sampler adaptif.
+//!
+//! Jalur audio (PCM, VAD, Whisper) dan jalur visual (shot, proxy, wajah)
+//! berjalan bersamaan. Setelah keduanya selesai, tiap shot diberi profil,
+//! frame dipilih sesuai profilnya, lalu diambil paralel.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::audio::{SILENCE_DBFS, extract_pcm16k, peak_dbfs};
+use crate::faces::{FaceDetector, FaceStats, face_stats};
+use crate::frames::{extract_frame, target_dims};
+use crate::pipeline::{
+    Analysis, AnalyzeOptions, Engines, LAST_FRAME_MARGIN_S, TranscriptStatus, clean_frames_dir,
+    media_section, remove_old_timeline, write_timeline,
+};
+use crate::probe::{MediaInfo, probe};
+use crate::profile::{Profile, ShotFeatures, classify, dominant};
+use crate::sampler::{Pick, plan_picks};
+use crate::shots::{Shot, detect_cuts, shots_from_cuts};
+use crate::timeline::{
+    FrameRef, SCHEMA_VERSION_ADAPTIVE, Segment, SegmentFeatures, Timeline, Window,
+    assign_transcript, round3, split_shots,
+};
+use crate::transcribe::TranscriptSegment;
+use crate::vad::{EnergyVad, SpeechSpan, VoiceDetector, rms_dbfs, speech_ratio};
+use crate::visual::{FrameStat, proxy_stats, shot_visual};
+use crate::{Error, Result};
+
+/// Hasil jalur audio.
+struct AudioOut {
+    transcript: Vec<TranscriptSegment>,
+    status: TranscriptStatus,
+    /// `None` bila video tanpa audio.
+    pcm: Option<Vec<f32>>,
+    spans: Vec<SpeechSpan>,
+}
+
+/// Hasil jalur visual.
+struct VisualOut {
+    shots: Vec<Shot>,
+    stats: Vec<FrameStat>,
+    faces: Vec<Option<FaceStats>>,
+}
+
+pub(crate) fn run(
+    input: &Path,
+    out_dir: &Path,
+    opts: &AnalyzeOptions,
+    engines: &Engines,
+) -> Result<Analysis> {
+    let info = probe(input)?;
+    remove_old_timeline(out_dir)?;
+
+    let (audio, visual) = std::thread::scope(|scope| {
+        let audio = scope.spawn(|| audio_path(input, &info, engines));
+        let visual = visual_path(input, &info, opts, engines.faces);
+        let audio = audio
+            .join()
+            .unwrap_or_else(|_| Err(Error::Transcription("thread audio panik".into())));
+        (audio, visual)
+    });
+    let audio = audio?;
+    let visual = visual?;
+
+    // Fitur dan profil per shot.
+    let features: Vec<ShotFeatures> = visual
+        .shots
+        .iter()
+        .zip(&visual.faces)
+        .map(|(shot, faces)| ShotFeatures {
+            duration_s: shot.end_s - shot.start_s,
+            visual: shot_visual(&visual.stats, shot.start_s, shot.end_s),
+            faces: *faces,
+            speech_ratio: audio
+                .pcm
+                .as_ref()
+                .map(|_| speech_ratio(&audio.spans, shot.start_s, shot.end_s)),
+            audio_dbfs: audio
+                .pcm
+                .as_deref()
+                .and_then(|p| rms_dbfs(p, shot.start_s, shot.end_s)),
+        })
+        .collect();
+    let profiles: Vec<Profile> = features.iter().map(classify).collect();
+    let weighted: Vec<(Profile, f64)> = profiles
+        .iter()
+        .zip(&features)
+        .map(|(p, f)| (*p, f.duration_s))
+        .collect();
+
+    let windows = split_shots(&visual.shots, opts.max_segment_s);
+    let picks = picks_per_window(&visual, &profiles, &windows, info.video_end_s);
+
+    // Ambil frame.
+    clean_frames_dir(out_dir)?;
+    let (w, h) = info.display_dims();
+    let mut jobs: Vec<(PathBuf, f64, (u32, u32))> = Vec::new();
+    let mut frames_per_window: Vec<Vec<FrameRef>> = Vec::with_capacity(windows.len());
+    for (i, (win, win_picks)) in windows.iter().zip(&picks).enumerate() {
+        let profile = profiles[shot_index(&visual.shots, win.shot_id)];
+        let long_side = if opts.fixed_long_side {
+            opts.long_side
+        } else {
+            profile.long_side()
+        };
+        let dims = target_dims(w, h, long_side);
+        let mut refs = Vec::with_capacity(win_picks.len());
+        for (k, pick) in win_picks.iter().enumerate() {
+            let rel = format!("frames/{i:06}_{k:02}.jpg");
+            let t_s = round3(pick.t_s);
+            jobs.push((out_dir.join(&rel), t_s, dims));
+            refs.push(FrameRef {
+                t_s,
+                path: rel,
+                w: dims.0,
+                h: dims.1,
+                reason: pick.reason.to_string(),
+            });
+        }
+        frames_per_window.push(refs);
+    }
+    extract_all(input, info.video_stream, &jobs)?;
+
+    let per_window = assign_transcript(&windows, &audio.transcript);
+    let segments = windows
+        .iter()
+        .zip(frames_per_window)
+        .zip(per_window)
+        .enumerate()
+        .map(|(i, ((win, frames), transcript))| {
+            let si = shot_index(&visual.shots, win.shot_id);
+            let f = &features[si];
+            Segment {
+                id: i as u32,
+                start_s: win.start_s,
+                end_s: win.end_s,
+                shot_id: win.shot_id,
+                profile: Some(profiles[si]),
+                features: Some(SegmentFeatures {
+                    motion: f.visual.motion,
+                    faces: f.faces.map(|fs| fs.faces),
+                    text_density: f.visual.text_density,
+                    speech_ratio: f.speech_ratio,
+                }),
+                frames,
+                transcript,
+            }
+        })
+        .collect();
+
+    let mut media = media_section(input, &info)?;
+    media.dominant_profile = dominant(&weighted);
+    let timeline = Timeline {
+        version: SCHEMA_VERSION_ADAPTIVE.to_string(),
+        media,
+        segments,
+    };
+    write_timeline(out_dir, &timeline)?;
+    Ok(Analysis {
+        timeline,
+        transcript: audio.status,
+    })
+}
+
+fn shot_index(shots: &[Shot], id: u32) -> usize {
+    shots.iter().position(|s| s.id == id).unwrap_or(0)
+}
+
+fn audio_path(input: &Path, info: &MediaInfo, engines: &Engines) -> Result<AudioOut> {
+    let none = |status| AudioOut {
+        transcript: Vec::new(),
+        status,
+        pcm: None,
+        spans: Vec::new(),
+    };
+    if info.audio_tracks == 0 {
+        return Ok(none(TranscriptStatus::NoAudio));
+    }
+    let Some(pcm) = extract_pcm16k(input)? else {
+        return Ok(none(TranscriptStatus::NoAudio));
+    };
+    let vad: &dyn VoiceDetector = engines.vad.unwrap_or(&EnergyVad);
+    let spans = vad.detect(&pcm)?;
+    let (transcript, status) = match engines.transcriber {
+        None => (Vec::new(), TranscriptStatus::NotRequested),
+        Some(_) if peak_dbfs(&pcm) < SILENCE_DBFS => (Vec::new(), TranscriptStatus::Silent),
+        Some(_) if spans.is_empty() => (Vec::new(), TranscriptStatus::NoSpeech),
+        Some(t) => {
+            let segs = t.transcribe(&pcm)?;
+            let n = segs.len();
+            (segs, TranscriptStatus::Done(n))
+        }
+    };
+    Ok(AudioOut {
+        transcript,
+        status,
+        pcm: Some(pcm),
+        spans,
+    })
+}
+
+fn visual_path(
+    input: &Path,
+    info: &MediaInfo,
+    opts: &AnalyzeOptions,
+    faces: Option<&dyn FaceDetector>,
+) -> Result<VisualOut> {
+    let cuts = detect_cuts(input, info.video_stream, opts.scene_threshold)?;
+    let shots = shots_from_cuts(&cuts, info.duration_s);
+    let stats = proxy_stats(input, info)?;
+    let last_ok = (info.video_end_s - LAST_FRAME_MARGIN_S).max(0.0);
+    let faces = shots
+        .iter()
+        .map(|shot| match faces {
+            None => Ok(None),
+            Some(det) => {
+                let d = shot.end_s - shot.start_s;
+                let mut times: Vec<f64> = if d > 2.0 {
+                    vec![
+                        shot.start_s + 0.2 * d,
+                        shot.start_s + 0.5 * d,
+                        shot.start_s + 0.8 * d,
+                    ]
+                } else {
+                    vec![shot.start_s + 0.5 * d]
+                };
+                for t in &mut times {
+                    *t = round3(t.min(last_ok));
+                }
+                times.dedup();
+                face_stats(det, input, info.video_stream, &times).map(Some)
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(VisualOut {
+        shots,
+        stats,
+        faces,
+    })
+}
+
+/// Bagi pilihan sampler tiap shot ke jendela shot itu; jendela yang kosong
+/// mendapat frame di tengahnya (`tengah_segmen`, atau `akhir_video` setelah video berakhir).
+fn picks_per_window(
+    visual: &VisualOut,
+    profiles: &[Profile],
+    windows: &[Window],
+    video_end_s: f64,
+) -> Vec<Vec<Pick>> {
+    let mut out: Vec<Vec<Pick>> = vec![Vec::new(); windows.len()];
+    for (shot, profile) in visual.shots.iter().zip(profiles) {
+        let own: Vec<usize> = (0..windows.len())
+            .filter(|&i| windows[i].shot_id == shot.id)
+            .collect();
+        if own.is_empty() {
+            continue;
+        }
+        for pick in plan_picks(
+            shot.start_s,
+            shot.end_s,
+            *profile,
+            &visual.stats,
+            video_end_s,
+        ) {
+            let distance = |i: &usize| {
+                let w = &windows[*i];
+                if pick.t_s < w.start_s {
+                    w.start_s - pick.t_s
+                } else if pick.t_s >= w.end_s {
+                    pick.t_s - w.end_s
+                } else {
+                    0.0
+                }
+            };
+            let best = own
+                .iter()
+                .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+                .copied()
+                .unwrap_or(own[0]);
+            out[best].push(pick);
+        }
+    }
+    let last_ok = (video_end_s - LAST_FRAME_MARGIN_S).max(0.0);
+    for (win, picks) in windows.iter().zip(&mut out) {
+        if picks.is_empty() {
+            let mid = (win.start_s + win.end_s) / 2.0;
+            picks.push(if mid <= last_ok {
+                Pick {
+                    t_s: mid,
+                    reason: "tengah_segmen",
+                }
+            } else {
+                Pick {
+                    t_s: last_ok,
+                    reason: "akhir_video",
+                }
+            });
+        }
+        picks.sort_by(|a, b| a.t_s.total_cmp(&b.t_s));
+    }
+    out
+}
+
+/// Ambil semua frame dengan beberapa proses ffmpeg sekaligus (paling banyak 4).
+fn extract_all(input: &Path, stream: usize, jobs: &[(PathBuf, f64, (u32, u32))]) -> Result<()> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(4)
+        .min(jobs.len());
+    let next = AtomicUsize::new(0);
+    let failed: Mutex<Option<Error>> = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    if i >= jobs.len() || failed.lock().map(|f| f.is_some()).unwrap_or(true) {
+                        break;
+                    }
+                    let (out, t_s, dims) = &jobs[i];
+                    if let Err(e) = extract_frame(input, stream, *t_s, *dims, out) {
+                        let mut f = failed.lock().unwrap_or_else(|p| p.into_inner());
+                        f.get_or_insert(e);
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    match failed.into_inner().unwrap_or_else(|p| p.into_inner()) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}

@@ -5,11 +5,14 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
+use crate::profile::Profile;
 use crate::shots::Shot;
 use crate::transcribe::TranscriptSegment;
 
-/// Versi skema timeline. Naikkan setiap kali skema berubah.
+/// Versi skema timeline mode fixed (Fase 1). Naikkan setiap kali skema berubah.
 pub const SCHEMA_VERSION: &str = "0.1";
+/// Versi skema timeline mode adaptive (Fase 2): menambah profil dan fitur.
+pub const SCHEMA_VERSION_ADAPTIVE: &str = "0.2";
 
 /// Shot lebih panjang dari ini dipecah menjadi beberapa segmen.
 pub const DEFAULT_MAX_SEGMENT_S: f64 = 30.0;
@@ -24,6 +27,17 @@ pub(crate) mod ser {
 
     pub fn r3<S: Serializer>(x: &f64, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_f64(super::round3(*x))
+    }
+
+    pub fn r3_f32<S: Serializer>(x: &f32, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_f64(super::round3(f64::from(*x)))
+    }
+
+    pub fn r3_f32_opt<S: Serializer>(x: &Option<f32>, s: S) -> Result<S::Ok, S::Error> {
+        match x {
+            Some(v) => s.serialize_some(&super::round3(f64::from(*v))),
+            None => s.serialize_none(),
+        }
     }
 
     pub fn r3_opt<S: Serializer>(x: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
@@ -43,7 +57,7 @@ pub struct Timeline {
 }
 
 /// Info media. `width`/`height` adalah ukuran tampilan (rotasi sudah diterapkan).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct MediaSection {
     pub file: String,
     pub sha256: String,
@@ -60,10 +74,13 @@ pub struct MediaSection {
     pub height: u32,
     pub rotation: i32,
     pub audio_tracks: u32,
+    /// Profil dengan total durasi terbesar (mode adaptive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dominant_profile: Option<Profile>,
 }
 
 /// Segmen waktu: satu shot, atau satu potongan dari shot yang panjang.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Segment {
     pub id: u32,
     #[serde(serialize_with = "ser::r3")]
@@ -71,10 +88,37 @@ pub struct Segment {
     #[serde(serialize_with = "ser::r3")]
     pub end_s: f64,
     pub shot_id: u32,
+    /// Profil shot-nya (mode adaptive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Profile>,
+    /// Fitur shot-nya (mode adaptive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features: Option<SegmentFeatures>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<FrameRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcript: Vec<TranscriptSegment>,
+}
+
+/// Fitur shot yang ditulis ke timeline (dibulatkan ke 3 desimal).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct SegmentFeatures {
+    /// Rerata selisih frame proxy, 0..1.
+    #[serde(serialize_with = "ser::r3_f32")]
+    pub motion: f32,
+    /// Median jumlah wajah; tidak ada bila detektor wajah tidak dipakai.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces: Option<u32>,
+    /// Perkiraan kepadatan teks dari kepadatan tepi, 0..1.
+    #[serde(serialize_with = "ser::r3_f32")]
+    pub text_density: f32,
+    /// Porsi waktu berisi ucapan; tidak ada bila video tanpa audio.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "ser::r3_f32_opt"
+    )]
+    pub speech_ratio: Option<f32>,
 }
 
 /// Frame kunci yang tersimpan di disk, path relatif terhadap folder timeline.
@@ -267,6 +311,7 @@ mod tests {
                 height: 48,
                 rotation: 0,
                 audio_tracks: 0,
+                ..Default::default()
             },
             segments: vec![Segment {
                 id: 0,
@@ -275,6 +320,7 @@ mod tests {
                 shot_id: 0,
                 frames: vec![],
                 transcript: vec![],
+                ..Default::default()
             }],
         };
         let json = serde_json::to_string(&tl).unwrap();

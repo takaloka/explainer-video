@@ -244,6 +244,7 @@ mod tests {
                 } else {
                     vec![]
                 },
+                ..Default::default()
             });
         }
         Timeline {
@@ -258,6 +259,7 @@ mod tests {
                 height: 28,
                 rotation: 0,
                 audio_tracks: 1,
+                ..Default::default()
             },
             segments,
         }

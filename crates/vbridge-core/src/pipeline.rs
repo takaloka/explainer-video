@@ -1,4 +1,7 @@
-//! Alur Fase 1 dari ujung ke ujung: video → timeline.json + frames/.
+//! Alur dari ujung ke ujung: video → timeline.json + frames/.
+//!
+//! Mode fixed (Fase 1, bawaan pustaka) dan mode adaptive (Fase 2, lihat
+//! [`crate::adaptive`]) memakai validasi, pembersihan dan penulisan yang sama.
 
 use std::path::Path;
 
@@ -14,14 +17,22 @@ use crate::transcribe::{Transcriber, TranscriptSegment};
 use crate::{Error, Result};
 
 /// Jarak aman sebelum akhir jalur video untuk frame terakhir.
-const LAST_FRAME_MARGIN_S: f64 = 0.05;
+pub(crate) const LAST_FRAME_MARGIN_S: f64 = 0.05;
 
 /// Segmen lebih pendek dari ini tidak diizinkan (satu proses ffmpeg per segmen).
 pub const MIN_SEGMENT_S: f64 = 1.0;
 
-/// Nama file frame buatan bridge: enam digit + .jpg.
+/// Nama file frame buatan bridge: enam digit (mode fixed) atau enam digit,
+/// garis bawah dan dua sampai tiga digit (mode adaptive), lalu `.jpg`.
 fn is_our_frame(name: &str) -> bool {
-    name.len() == 10 && name.ends_with(".jpg") && name[..6].bytes().all(|b| b.is_ascii_digit())
+    let Some(stem) = name.strip_suffix(".jpg") else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match stem.split_once('_') {
+        None => stem.len() == 6 && digits(stem),
+        Some((seg, k)) => seg.len() == 6 && digits(seg) && (2..=3).contains(&k.len()) && digits(k),
+    }
 }
 
 /// Opsi analisis.
@@ -30,6 +41,11 @@ pub struct AnalyzeOptions {
     pub long_side: u32,
     pub scene_threshold: f64,
     pub max_segment_s: f64,
+    /// Mode adaptive (Fase 2): profil per shot dan sampler adaptif.
+    /// `false` = perilaku Fase 1 (satu frame di tengah tiap segmen).
+    pub adaptive: bool,
+    /// Mode adaptive: pakai `long_side` untuk semua profil, bukan ukuran per profil.
+    pub fixed_long_side: bool,
 }
 
 impl Default for AnalyzeOptions {
@@ -38,6 +54,8 @@ impl Default for AnalyzeOptions {
             long_side: crate::frames::DEFAULT_LONG_SIDE,
             scene_threshold: crate::shots::DEFAULT_THRESHOLD,
             max_segment_s: crate::timeline::DEFAULT_MAX_SEGMENT_S,
+            adaptive: false,
+            fixed_long_side: false,
         }
     }
 }
@@ -51,6 +69,8 @@ pub enum TranscriptStatus {
     NoAudio,
     /// Audio hening; Whisper sengaja dilewati.
     Silent,
+    /// VAD tidak menemukan ucapan; Whisper sengaja dilewati (mode adaptive).
+    NoSpeech,
     /// Transkripsi berjalan dan menghasilkan sejumlah potongan ucapan.
     Done(usize),
 }
@@ -62,13 +82,32 @@ pub struct Analysis {
     pub transcript: TranscriptStatus,
 }
 
-/// Analisis `input`, tulis `out_dir/timeline.json` dan `out_dir/frames/*.jpg`.
-pub fn analyze(
+/// Mesin opsional yang dipakai analisis.
+#[derive(Clone, Copy, Default)]
+pub struct Engines<'a> {
+    pub transcriber: Option<&'a dyn Transcriber>,
+    /// VAD untuk mode adaptive; tanpa ini dipakai [`crate::vad::EnergyVad`].
+    pub vad: Option<&'a dyn crate::vad::VoiceDetector>,
+    /// Detektor wajah untuk mode adaptive; tanpa ini jumlah wajah tidak diketahui.
+    pub faces: Option<&'a dyn crate::faces::FaceDetector>,
+}
+
+/// Analisis dengan mesin pilihan. Mode ditentukan `opts.adaptive`.
+pub fn analyze_with(
     input: &Path,
     out_dir: &Path,
     opts: &AnalyzeOptions,
-    transcriber: Option<&dyn Transcriber>,
+    engines: &Engines,
 ) -> Result<Analysis> {
+    validate(opts)?;
+    if opts.adaptive {
+        crate::adaptive::run(input, out_dir, opts, engines)
+    } else {
+        analyze_fixed(input, out_dir, opts, engines.transcriber)
+    }
+}
+
+fn validate(opts: &AnalyzeOptions) -> Result<()> {
     if opts.long_side < 2 {
         return Err(Error::InvalidOption(
             "sisi panjang frame minimal 2 px".into(),
@@ -80,17 +119,89 @@ pub fn analyze(
             opts.max_segment_s
         )));
     }
-    let info = probe(input)?;
-    // Timeline lama dibuang dulu, supaya run yang gagal tidak meninggalkan
-    // timeline.json lama yang berpasangan dengan frame baru.
+    Ok(())
+}
+
+/// Buang timeline.json lama, supaya run yang gagal tidak meninggalkan
+/// timeline lama yang berpasangan dengan frame baru.
+pub(crate) fn remove_old_timeline(out_dir: &Path) -> Result<()> {
     match std::fs::remove_file(out_dir.join("timeline.json")) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-        _ => {}
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
     }
-    let file_name = input
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+}
+
+/// Siapkan `out_dir/frames` dan hapus frame buatan bridge dari run sebelumnya.
+pub(crate) fn clean_frames_dir(out_dir: &Path) -> Result<std::path::PathBuf> {
+    let frames_dir = out_dir.join("frames");
+    std::fs::create_dir_all(&frames_dir)?;
+    for entry in std::fs::read_dir(&frames_dir)? {
+        let entry = entry?;
+        if is_our_frame(&entry.file_name().to_string_lossy()) {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(frames_dir)
+}
+
+/// Bagian `media` timeline.
+pub(crate) fn media_section(input: &Path, info: &MediaInfo) -> Result<MediaSection> {
+    let (width, height) = info.display_dims();
+    Ok(MediaSection {
+        file: input
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        sha256: sha256_file(input)?,
+        duration_s: info.duration_s,
+        fps: info.fps,
+        vfr: info.vfr,
+        width,
+        height,
+        rotation: info.rotation,
+        audio_tracks: info.audio_tracks,
+        dominant_profile: None,
+    })
+}
+
+/// Tulis timeline.json secara atomik (file sementara lalu rename).
+pub(crate) fn write_timeline(out_dir: &Path, timeline: &Timeline) -> Result<()> {
+    let json = serde_json::to_vec_pretty(timeline)?;
+    let tmp = out_dir.join("timeline.json.tmp");
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, out_dir.join("timeline.json"))?;
+    Ok(())
+}
+
+/// Analisis `input`, tulis `out_dir/timeline.json` dan `out_dir/frames/*.jpg`.
+///
+/// Sama dengan [`analyze_with`] dengan transcriber saja.
+pub fn analyze(
+    input: &Path,
+    out_dir: &Path,
+    opts: &AnalyzeOptions,
+    transcriber: Option<&dyn Transcriber>,
+) -> Result<Analysis> {
+    analyze_with(
+        input,
+        out_dir,
+        opts,
+        &Engines {
+            transcriber,
+            ..Engines::default()
+        },
+    )
+}
+
+/// Mode fixed (Fase 1): satu frame di tengah tiap segmen.
+fn analyze_fixed(
+    input: &Path,
+    out_dir: &Path,
+    opts: &AnalyzeOptions,
+    transcriber: Option<&dyn Transcriber>,
+) -> Result<Analysis> {
+    let info = probe(input)?;
+    remove_old_timeline(out_dir)?;
 
     // Jalur audio dan jalur visual berjalan bersamaan.
     let (audio, visual) = std::thread::scope(|scope| {
@@ -115,31 +226,19 @@ pub fn analyze(
             start_s: w.start_s,
             end_s: w.end_s,
             shot_id: w.shot_id,
+            profile: None,
+            features: None,
             frames: vec![frame],
             transcript,
         })
         .collect();
 
-    let (width, height) = info.display_dims();
     let timeline = Timeline {
         version: SCHEMA_VERSION.to_string(),
-        media: MediaSection {
-            file: file_name,
-            sha256: sha256_file(input)?,
-            duration_s: info.duration_s,
-            fps: info.fps,
-            vfr: info.vfr,
-            width,
-            height,
-            rotation: info.rotation,
-            audio_tracks: info.audio_tracks,
-        },
+        media: media_section(input, &info)?,
         segments,
     };
-    let json = serde_json::to_vec_pretty(&timeline)?;
-    let tmp = out_dir.join("timeline.json.tmp");
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, out_dir.join("timeline.json"))?;
+    write_timeline(out_dir, &timeline)?;
     Ok(Analysis {
         timeline,
         transcript: status,
@@ -178,14 +277,7 @@ fn visual_path(
     let shots = shots_from_cuts(&cuts, info.duration_s);
     let windows = split_shots(&shots, opts.max_segment_s);
 
-    let frames_dir = out_dir.join("frames");
-    std::fs::create_dir_all(&frames_dir)?;
-    for entry in std::fs::read_dir(&frames_dir)? {
-        let entry = entry?;
-        if is_our_frame(&entry.file_name().to_string_lossy()) {
-            std::fs::remove_file(entry.path())?;
-        }
-    }
+    clean_frames_dir(out_dir)?;
 
     let (w, h) = info.display_dims();
     let dims = target_dims(w, h, opts.long_side);
@@ -211,4 +303,32 @@ fn visual_path(
         });
     }
     Ok((windows, frames))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_our_frame;
+
+    #[test]
+    fn frame_names_of_both_modes_are_ours() {
+        for ok in [
+            "000000.jpg",
+            "123456.jpg",
+            "000001_00.jpg",
+            "000001_100.jpg",
+        ] {
+            assert!(is_our_frame(ok), "{ok}");
+        }
+        for no in [
+            "catatan.txt",
+            "00001.jpg",
+            "000001_0.jpg",
+            "000001_ab.jpg",
+            "a00001.jpg",
+            "000001_0000.jpg",
+            "foto.jpg",
+        ] {
+            assert!(!is_our_frame(no), "{no}");
+        }
+    }
 }
