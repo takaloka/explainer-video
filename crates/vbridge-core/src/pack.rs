@@ -34,6 +34,12 @@ pub struct PackStats {
     pub image_tokens_est: u64,
     /// Perkiraan kasar token teks: sekitar 4 karakter per token.
     pub text_tokens_est: u64,
+    /// Gambar yang resolusinya diturunkan satu tingkat oleh pemangkas.
+    pub images_downscaled: usize,
+    /// Anggaran yang dipakai pemangkas, bila ada.
+    pub budget_tokens: Option<u64>,
+    /// Perkiraan token (gambar + teks) per menit video.
+    pub tokens_per_min: f64,
 }
 
 /// Perkiraan token satu gambar: ⌈w/28⌉ × ⌈h/28⌉.
@@ -99,6 +105,19 @@ pub fn build_claude_request(
     dir: &Path,
     opts: &PackOptions,
 ) -> Result<(Value, PackStats)> {
+    validate(opts)?;
+    let total_frames: usize = timeline.segments.iter().map(|s| s.frames.len()).sum();
+    let keep = select_evenly(total_frames, opts.max_images);
+    let mut choice = vec![Choice::Drop; total_frames];
+    for i in &keep {
+        choice[*i] = Choice::Native;
+    }
+    let (body, mut stats) = assemble(timeline, dir, opts, &choice, false)?;
+    stats.images_dropped = total_frames - keep.len();
+    Ok((body, stats))
+}
+
+fn validate(opts: &PackOptions) -> Result<()> {
     if opts.model.trim().is_empty() {
         return Err(Error::InvalidOption("--model wajib diisi".into()));
     }
@@ -108,12 +127,41 @@ pub fn build_claude_request(
     if opts.max_tokens == 0 {
         return Err(Error::InvalidOption("max_tokens harus lebih dari 0".into()));
     }
-    let total_frames: usize = timeline.segments.iter().map(|s| s.frames.len()).sum();
-    let keep = select_evenly(total_frames, opts.max_images);
-    let mut stats = PackStats {
-        images_dropped: total_frames - keep.len(),
-        ..PackStats::default()
-    };
+    Ok(())
+}
+
+/// Nasib satu frame di payload (indeks frame berurutan di seluruh timeline).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Choice {
+    Drop,
+    Native,
+    /// Dikecilkan ke ukuran ini.
+    Resize(u32, u32),
+}
+
+/// Kecilkan gambar ke `w`x`h` dan simpan ulang sebagai JPEG.
+fn resize_jpeg(bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| Error::Parse(format!("gagal membaca frame untuk dikecilkan: {e}")))?;
+    let small = img
+        .resize_exact(w, h, image::imageops::FilterType::Triangle)
+        .to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+        .encode_image(&small)
+        .map_err(|e| Error::Parse(format!("gagal menyimpan frame yang dikecilkan: {e}")))?;
+    Ok(out)
+}
+
+/// Rakit payload: `choice[i]` menentukan frame ke-i; `clean` membersihkan transkrip.
+fn assemble(
+    timeline: &Timeline,
+    dir: &Path,
+    opts: &PackOptions,
+    choice: &[Choice],
+    clean: bool,
+) -> Result<(Value, PackStats)> {
+    let mut stats = PackStats::default();
     let mut text_chars = 0usize;
     let mut content: Vec<Value> = Vec::new();
     let mut push_text = |content: &mut Vec<Value>, t: String| {
@@ -137,7 +185,6 @@ pub fn build_claude_request(
     );
 
     let mut frame_index = 0usize;
-    let mut keep_iter = keep.iter().peekable();
     for seg in &timeline.segments {
         push_text(
             &mut content,
@@ -147,42 +194,63 @@ pub fn build_claude_request(
             ),
         );
         for frame in &seg.frames {
-            let selected = keep_iter.peek() == Some(&&frame_index);
+            let c = choice.get(frame_index).copied().unwrap_or(Choice::Drop);
             frame_index += 1;
-            if !selected {
-                continue;
-            }
-            keep_iter.next();
-            let (media_type, bytes) = read_frame(dir, &frame.path)?;
+            let (media_type, bytes, w, h) = match c {
+                Choice::Drop => continue,
+                Choice::Native => {
+                    let (mt, b) = read_frame(dir, &frame.path)?;
+                    (mt, b, frame.w, frame.h)
+                }
+                Choice::Resize(w, h) => {
+                    let (_, b) = read_frame(dir, &frame.path)?;
+                    stats.images_downscaled += 1;
+                    ("image/jpeg", resize_jpeg(&b, w, h)?, w, h)
+                }
+            };
             let data = base64::engine::general_purpose::STANDARD.encode(bytes);
             content.push(json!({
                 "type": "image",
                 "source": {"type": "base64", "media_type": media_type, "data": data}
             }));
             stats.images += 1;
-            stats.image_tokens_est += estimate_image_tokens(frame.w, frame.h);
+            stats.image_tokens_est += estimate_image_tokens(w, h);
         }
         if !seg.transcript.is_empty() {
             let lines: Vec<String> = seg
                 .transcript
                 .iter()
-                .map(|t| {
+                .filter_map(|t| {
+                    let text = if clean {
+                        crate::budget::clean_transcript(&t.text)
+                    } else {
+                        t.text.clone()
+                    };
+                    if clean && text.is_empty() {
+                        return None;
+                    }
                     let who = t
                         .speaker
                         .as_deref()
                         .map(|s| format!("{s}: "))
                         .unwrap_or_default();
-                    format!(
-                        "[{:.3} s sampai {:.3} s] {who}{}",
-                        t.start_s, t.end_s, t.text
-                    )
+                    Some(format!(
+                        "[{:.3} s sampai {:.3} s] {who}{text}",
+                        t.start_s, t.end_s
+                    ))
                 })
                 .collect();
-            push_text(&mut content, format!("Transkrip:\n{}", lines.join("\n")));
+            if !lines.is_empty() {
+                push_text(&mut content, format!("Transkrip:\n{}", lines.join("\n")));
+            }
         }
     }
     push_text(&mut content, opts.prompt.clone());
     stats.text_tokens_est = text_chars.div_ceil(4) as u64;
+    if m.duration_s > 0.0 {
+        stats.tokens_per_min =
+            (stats.image_tokens_est + stats.text_tokens_est) as f64 * 60.0 / m.duration_s;
+    }
 
     let body = json!({
         "model": opts.model,
@@ -192,11 +260,301 @@ pub fn build_claude_request(
     Ok((body, stats))
 }
 
+/// Bagian anggaran yang disisihkan untuk prompt dan jawaban.
+pub const BUDGET_RESERVE: f64 = 0.10;
+
+/// Seperti [`build_claude_request`], tetapi dipangkas agar perkiraan token
+/// masuk `budget_tokens` (dikurangi [`BUDGET_RESERVE`]): teks dulu (transkrip
+/// dibersihkan dari kata pengisi), lalu frame menurut prioritas alasannya;
+/// bila tidak semua muat, resolusi diturunkan satu tingkat sebelum frame
+/// dibuang, kecuali segmen `screen_recording`.
+pub fn build_claude_request_budget(
+    timeline: &Timeline,
+    dir: &Path,
+    opts: &PackOptions,
+    budget_tokens: u64,
+) -> Result<(Value, PackStats)> {
+    use crate::budget::{next_tier, priority_order};
+    use crate::profile::Profile;
+    use crate::sampler::reason_priority;
+
+    validate(opts)?;
+    let available = (budget_tokens as f64 * (1.0 - BUDGET_RESERVE)).floor() as u64;
+
+    // Semua frame berurutan, dengan prioritas dan ukuran turunannya.
+    struct Item {
+        t_s: f64,
+        priority: u8,
+        native: (u32, u32),
+        smaller: Option<(u32, u32)>,
+    }
+    let mut items: Vec<Item> = Vec::new();
+    for seg in &timeline.segments {
+        let screen = seg.profile == Some(Profile::ScreenRecording);
+        for f in &seg.frames {
+            let smaller = if screen {
+                None
+            } else {
+                next_tier(f.w.max(f.h)).map(|t| crate::frames::target_dims(f.w, f.h, t))
+            };
+            items.push(Item {
+                t_s: f.t_s,
+                priority: reason_priority(&f.reason),
+                native: (f.w, f.h),
+                smaller,
+            });
+        }
+    }
+
+    // Teks dulu.
+    let no_images = vec![Choice::Drop; items.len()];
+    let (_, text_only) = assemble(timeline, dir, opts, &no_images, true)?;
+    let text = text_only.text_tokens_est;
+    if text > available {
+        return Err(Error::InvalidOption(format!(
+            "anggaran {budget_tokens} token terlalu kecil: teks saja sekitar {text} token, \
+             ditambah cadangan {:.0}% untuk prompt dan jawaban; naikkan sampai minimal {} token",
+            BUDGET_RESERVE * 100.0,
+            (text as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64
+        )));
+    }
+    let room = available - text;
+
+    let order = priority_order(
+        &items
+            .iter()
+            .map(|i| (i.t_s, i.priority))
+            .collect::<Vec<_>>(),
+    );
+    let fill = |downscale: bool| -> (Vec<Choice>, usize) {
+        let mut choice = vec![Choice::Drop; items.len()];
+        let mut used = 0u64;
+        let mut count = 0usize;
+        for &i in &order {
+            if count >= opts.max_images {
+                break;
+            }
+            let (c, (w, h)) = match (downscale, items[i].smaller) {
+                (true, Some(d)) => (Choice::Resize(d.0, d.1), d),
+                _ => (Choice::Native, items[i].native),
+            };
+            let cost = estimate_image_tokens(w, h);
+            if used + cost <= room {
+                used += cost;
+                count += 1;
+                choice[i] = c;
+            }
+        }
+        (choice, count)
+    };
+    let (native, n_native) = fill(false);
+    let choice = if n_native == items.len().min(opts.max_images) {
+        native
+    } else {
+        // Turunkan resolusi satu tingkat sebelum membuang frame, bila itu memuat lebih banyak.
+        let (smaller, n_smaller) = fill(true);
+        if n_smaller > n_native {
+            smaller
+        } else {
+            native
+        }
+    };
+    let kept = choice.iter().filter(|c| **c != Choice::Drop).count();
+    let (body, mut stats) = assemble(timeline, dir, opts, &choice, true)?;
+    stats.images_dropped = items.len() - kept;
+    stats.budget_tokens = Some(budget_tokens);
+    Ok((body, stats))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile::Profile;
     use crate::timeline::{FrameRef, MediaSection, SCHEMA_VERSION, Segment};
     use crate::transcribe::TranscriptSegment;
+
+    /// Timeline 4 segmen dengan frame JPEG asli `w`x`h` berwarna beda.
+    fn budget_timeline(dir: &Path, w: u32, h: u32, profile: Profile) -> Timeline {
+        std::fs::create_dir_all(dir.join("frames")).unwrap();
+        let reasons = [
+            "awal_shot",
+            "interval_1s",
+            "perubahan_visual",
+            "interval_1s",
+        ];
+        let mut segments = Vec::new();
+        for (i, reason) in reasons.iter().enumerate() {
+            let rel = format!("frames/{i:06}_00.jpg");
+            let img = image::RgbImage::from_pixel(w, h, image::Rgb([40 * i as u8, 90, 200]));
+            img.save(dir.join(&rel)).unwrap();
+            segments.push(Segment {
+                id: i as u32,
+                start_s: 2.0 * i as f64,
+                end_s: 2.0 * (i + 1) as f64,
+                shot_id: i as u32,
+                profile: Some(profile),
+                frames: vec![FrameRef {
+                    t_s: 2.0 * i as f64 + 0.5,
+                    path: rel,
+                    w,
+                    h,
+                    reason: reason.to_string(),
+                }],
+                transcript: if i == 1 {
+                    vec![TranscriptSegment {
+                        start_s: 2.2,
+                        end_s: 3.0,
+                        speaker: None,
+                        text: "eh saya saya suka sungai".into(),
+                    }]
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            });
+        }
+        Timeline {
+            version: "0.2".into(),
+            media: MediaSection {
+                file: "uji.mp4".into(),
+                sha256: "00".into(),
+                duration_s: 8.0,
+                width: w,
+                height: h,
+                audio_tracks: 1,
+                ..Default::default()
+            },
+            segments,
+        }
+    }
+
+    fn image_dims(body: &Value) -> Vec<(u32, u32)> {
+        body["messages"][0]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["type"] == "image")
+            .map(|b| {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b["source"]["data"].as_str().unwrap())
+                    .unwrap();
+                let img = image::load_from_memory(&bytes).unwrap();
+                (img.width(), img.height())
+            })
+            .collect()
+    }
+
+    /// Token teks payload ini (anggaran besar, jadi tidak ada yang dipangkas).
+    fn text_tokens(tl: &Timeline, dir: &Path) -> u64 {
+        build_claude_request_budget(tl, dir, &opts(100), 10_000_000)
+            .unwrap()
+            .1
+            .text_tokens_est
+    }
+
+    fn budget_for(content_tokens: u64) -> u64 {
+        (content_tokens as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64
+    }
+
+    #[test]
+    fn budget_keeps_highest_priority_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        // 512 px tidak bisa diturunkan lagi, jadi frame harus dibuang.
+        let tl = budget_timeline(dir.path(), 512, 288, Profile::Cinematic);
+        let text = text_tokens(&tl, dir.path());
+        let budget = budget_for(text + 2 * 209 + 50);
+        let (body, stats) =
+            build_claude_request_budget(&tl, dir.path(), &opts(100), budget).unwrap();
+        assert_eq!(stats.images, 2);
+        assert_eq!(stats.images_dropped, 2);
+        assert_eq!(stats.images_downscaled, 0);
+        assert_eq!(stats.budget_tokens, Some(budget));
+        assert!(stats.image_tokens_est + stats.text_tokens_est <= (budget as f64 * 0.9) as u64);
+        // Yang tersisa: awal_shot (segmen 0) dan perubahan_visual (segmen 2).
+        assert_eq!(
+            kinds(&body),
+            [
+                "text", "text", "image", "text", "text", "text", "image", "text", "text"
+            ]
+        );
+    }
+
+    #[test]
+    fn downscale_before_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = budget_timeline(dir.path(), 768, 432, Profile::Cinematic);
+        let text = text_tokens(&tl, dir.path());
+        // Muat 4 frame 512 px (209 token), tetapi tidak 4 frame 768 px (448 token).
+        let budget = budget_for(text + 4 * 209 + 50);
+        let (body, stats) =
+            build_claude_request_budget(&tl, dir.path(), &opts(100), budget).unwrap();
+        assert_eq!(stats.images, 4);
+        assert_eq!(stats.images_downscaled, 4);
+        assert_eq!(stats.image_tokens_est, 4 * 209);
+        assert_eq!(image_dims(&body), vec![(512, 288); 4]);
+    }
+
+    #[test]
+    fn everything_fits_at_native_size_when_budget_allows() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = budget_timeline(dir.path(), 768, 432, Profile::Cinematic);
+        let text = text_tokens(&tl, dir.path());
+        let (body, stats) = build_claude_request_budget(
+            &tl,
+            dir.path(),
+            &opts(100),
+            budget_for(text + 4 * 448 + 10),
+        )
+        .unwrap();
+        assert_eq!((stats.images, stats.images_downscaled), (4, 0));
+        assert_eq!(image_dims(&body), vec![(768, 432); 4]);
+        let expect = (stats.image_tokens_est + stats.text_tokens_est) as f64 * 60.0 / 8.0;
+        assert!((stats.tokens_per_min - expect).abs() < 1e-6);
+    }
+
+    #[test]
+    fn screen_recording_is_not_downscaled() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = budget_timeline(dir.path(), 768, 432, Profile::ScreenRecording);
+        let text = text_tokens(&tl, dir.path());
+        let budget = budget_for(text + 4 * 209 + 50);
+        let (body, stats) =
+            build_claude_request_budget(&tl, dir.path(), &opts(100), budget).unwrap();
+        assert_eq!(stats.images_downscaled, 0);
+        assert_eq!(stats.images, 1);
+        assert_eq!(image_dims(&body), vec![(768, 432)]);
+    }
+
+    #[test]
+    fn budget_mode_cleans_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = budget_timeline(dir.path(), 512, 288, Profile::Cinematic);
+        let (body, _) =
+            build_claude_request_budget(&tl, dir.path(), &opts(100), 10_000_000).unwrap();
+        let all = serde_json::to_string(&body).unwrap();
+        assert!(all.contains("saya suka sungai"), "{all}");
+        assert!(!all.contains("eh saya"), "{all}");
+    }
+
+    #[test]
+    fn budget_smaller_than_text_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = budget_timeline(dir.path(), 512, 288, Profile::Cinematic);
+        let err = build_claude_request_budget(&tl, dir.path(), &opts(100), 10).unwrap_err();
+        match err {
+            crate::Error::InvalidOption(m) => assert!(m.contains("token"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn max_images_still_applies_under_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = budget_timeline(dir.path(), 512, 288, Profile::Cinematic);
+        let (_, stats) =
+            build_claude_request_budget(&tl, dir.path(), &opts(3), 10_000_000).unwrap();
+        assert_eq!((stats.images, stats.images_dropped), (3, 1));
+    }
 
     #[test]
     fn image_tokens_use_28px_tiles() {

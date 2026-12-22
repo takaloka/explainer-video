@@ -2,6 +2,7 @@
 
 mod adaptive;
 pub mod audio;
+pub mod budget;
 pub mod cmd;
 pub mod error;
 pub mod faces;

@@ -1,6 +1,6 @@
 [package]
 name = "vbridge-core"
-description = "Pustaka Fase 1 bridge video ke token: probe, audio, shot, frame, timeline, payload."
+description = "Pustaka bridge video ke token: probe, audio, VAD, shot, fitur, profil, frame, timeline, payload."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,9 +17,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 base64.workspace = true
+image.workspace = true
 whisper-rs = { workspace = true, optional = true }
 ort = { workspace = true, optional = true }
 
 [dev-dependencies]
-image.workspace = true
 tempfile.workspace = true
