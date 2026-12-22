@@ -35,6 +35,8 @@ pub struct FrameStat {
     /// Porsi piksel yang sama persis dengan tetangga kanan dan bawahnya, 0..1.
     /// Grafis buatan komputer punya bidang warna rata; foto kamera hampir tidak.
     pub flat: f32,
+    /// Kekuatan dissolve yang berpusat di frame ini ([`dissolve_score`]), 0 bila tidak ada.
+    pub dissolve: f32,
     /// Gerak global dari frame proxy sebelumnya (frame pertama `None`).
     pub motion: Option<crate::motion::GlobalMotion>,
 }
@@ -93,6 +95,77 @@ pub fn flat_fraction(gray: &[u8], w: usize, h: usize) -> f32 {
         }
     }
     flat as f32 / ((w - 1) * (h - 1)) as f32
+}
+
+/// Dissolve: selisih rata-rata ujung jendela minimal sekian (0..1).
+pub const DISSOLVE_MIN_DIFF: f32 = 0.06;
+/// Sisa campuran dan perubahan di luar jendela paling banyak porsi ini dari
+/// selisih ujung jendela.
+pub const DISSOLVE_MAX_RESIDUAL: f32 = 0.4;
+pub const DISSOLVE_MAX_OUTSIDE: f32 = 0.4;
+/// Korelasi kedua ujung paling tinggi sekian: di atasnya gambar yang sama
+/// (cahaya berubah, judul muncul), bukan pergantian shot.
+pub const DISSOLVE_MAX_NCC: f32 = 0.4;
+/// Setengah lebar jendela yang dicoba (frame proxy, 0,5 sampai 1 detik).
+pub const DISSOLVE_HALF_WIDTHS: [usize; 3] = [2, 3, 4];
+/// Jarak frame stabil di luar jendela.
+pub const DISSOLVE_OUTSIDE: usize = 2;
+
+/// Korelasi silang ternormalisasi dua gambar abu-abu.
+fn ncc(a: &[u8], b: &[u8]) -> f32 {
+    let n = a.len().min(b.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let ma = a[..n].iter().map(|&x| f64::from(x)).sum::<f64>() / n as f64;
+    let mb = b[..n].iter().map(|&x| f64::from(x)).sum::<f64>() / n as f64;
+    let (mut sab, mut saa, mut sbb) = (0.0f64, 0.0f64, 0.0f64);
+    for (x, y) in a.iter().zip(b) {
+        let (dx, dy) = (f64::from(*x) - ma, f64::from(*y) - mb);
+        sab += dx * dy;
+        saa += dx * dx;
+        sbb += dy * dy;
+    }
+    (sab / (saa * sbb).sqrt().max(1e-9)) as f32
+}
+
+/// Apakah `m` campuran `a` (ujung awal jendela) dan `b` (ujung akhir) dari
+/// dua gambar yang berbeda, dengan `before` dan `after` (di luar jendela)
+/// stabil? Hasilnya selisih rata-rata `a`–`b` (kekuatan), atau `None`.
+/// Pergantian lewat dissolve tidak memberi skor `scdet` yang tinggi (0,9
+/// sampai 3 pada video asli), tetapi frame tengahnya hampir persis campuran
+/// linier kedua shot. Gerak kamera tidak (dan sekitarnya ikut berubah),
+/// perubahan cahaya dan judul yang muncul berkorelasi tinggi dengan gambar awal.
+pub fn dissolve_score(before: &[u8], a: &[u8], m: &[u8], b: &[u8], after: &[u8]) -> Option<f32> {
+    let ab = mean_abs_diff(a, b);
+    if ab < DISSOLVE_MIN_DIFF {
+        return None;
+    }
+    let (mut dd, mut dy) = (0.0f64, 0.0f64);
+    for ((x, y), z) in a.iter().zip(b).zip(m) {
+        let d = f64::from(*x) - f64::from(*y);
+        dd += d * d;
+        dy += d * (f64::from(*z) - f64::from(*y));
+    }
+    let alpha = (dy / dd.max(1e-9)) as f32;
+    if !(0.15..=0.85).contains(&alpha) {
+        return None;
+    }
+    let n = a.len().min(b.len()).min(m.len());
+    let res = a
+        .iter()
+        .zip(b)
+        .zip(m)
+        .map(|((x, y), z)| {
+            (alpha * f32::from(*x) + (1.0 - alpha) * f32::from(*y) - f32::from(*z)).abs()
+        })
+        .sum::<f32>()
+        / (n as f32 * 255.0);
+    let outside = mean_abs_diff(before, a).max(mean_abs_diff(b, after));
+    (res <= DISSOLVE_MAX_RESIDUAL * ab
+        && outside <= DISSOLVE_MAX_OUTSIDE * ab
+        && ncc(a, b) <= DISSOLVE_MAX_NCC)
+        .then_some(ab)
 }
 
 /// dHash: kecilkan ke 9×8 lalu bandingkan piksel bertetangga mendatar.
@@ -173,6 +246,9 @@ pub fn proxy_stats(path: &Path, info: &MediaInfo) -> Result<Vec<FrameStat>> {
     let (w, h) = (w as usize, h as usize);
     let mut out: Vec<FrameStat> = Vec::new();
     let mut prev: Option<Vec<u8>> = None;
+    // Frame terakhir untuk jendela dissolve, diindeks i % RING.
+    const RING: usize = 2 * (4 + DISSOLVE_OUTSIDE) + 1;
+    let mut ring: Vec<Vec<u8>> = Vec::with_capacity(RING);
     crate::cmd::run_stream(
         "ffmpeg",
         &[
@@ -200,6 +276,7 @@ pub fn proxy_stats(path: &Path, info: &MediaInfo) -> Result<Vec<FrameStat>> {
                 edges: edge_density(frame, w, h),
                 still: prev.as_deref().map_or(0.0, |p| still_fraction(p, frame)),
                 flat: flat_fraction(frame, w, h),
+                dissolve: 0.0,
                 motion: prev
                     .as_deref()
                     .map(|p| crate::motion::estimate(p, frame, w, h)),
@@ -207,6 +284,32 @@ pub fn proxy_stats(path: &Path, info: &MediaInfo) -> Result<Vec<FrameStat>> {
             match prev.as_mut() {
                 Some(p) => p.copy_from_slice(frame),
                 None => prev = Some(frame.to_vec()),
+            }
+            let i = out.len() - 1;
+            if ring.len() < RING {
+                ring.push(frame.to_vec());
+            } else {
+                ring[i % RING].copy_from_slice(frame);
+            }
+            // Pusat jendela terlebar yang kini lengkap.
+            let reach = 4 + DISSOLVE_OUTSIDE;
+            if i >= reach {
+                let c = i - reach;
+                let get = |j: usize| ring[j % RING].as_slice();
+                let best = DISSOLVE_HALF_WIDTHS
+                    .iter()
+                    .filter(|&&k| c >= k + DISSOLVE_OUTSIDE)
+                    .filter_map(|&k| {
+                        dissolve_score(
+                            get(c - k - DISSOLVE_OUTSIDE),
+                            get(c - k),
+                            get(c),
+                            get(c + k),
+                            get(c + k + DISSOLVE_OUTSIDE),
+                        )
+                    })
+                    .fold(0.0f32, f32::max);
+                out[c].dissolve = best;
             }
             Ok(())
         },
@@ -259,6 +362,7 @@ mod tests {
             edges,
             still: 0.0,
             flat: 0.0,
+            dissolve: 0.0,
             motion: None,
         }
     }
@@ -285,6 +389,52 @@ mod tests {
         assert_eq!(edge_density(&[90; 64], 8, 8), 0.0);
         let stripes: Vec<u8> = (0..64).map(|i| if i % 2 == 0 { 0 } else { 255 }).collect();
         assert!(edge_density(&stripes, 8, 8) > 0.9);
+    }
+
+    fn tex(seed: u32) -> Vec<u8> {
+        crate::motion::testutil::texture(160, 90, seed)
+            .iter()
+            .map(|v| v.round().clamp(0.0, 255.0) as u8)
+            .collect()
+    }
+
+    fn mix(a: &[u8], b: &[u8], alpha: f32) -> Vec<u8> {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (alpha * f32::from(*x) + (1.0 - alpha) * f32::from(*y)).round() as u8)
+            .collect()
+    }
+
+    #[test]
+    fn dissolve_between_two_shots_is_found() {
+        let (a, b) = (tex(1), tex(2));
+        let m = mix(&a, &b, 0.5);
+        let d = dissolve_score(&a, &a, &m, &b, &b);
+        assert!(d.is_some_and(|d| d > 0.05), "{d:?}");
+    }
+
+    #[test]
+    fn brightness_change_of_the_same_scene_is_not_a_dissolve() {
+        // Kamera mobil asli: cahaya berubah (gambar yang sama makin gelap).
+        let a = tex(1);
+        let b: Vec<u8> = a.iter().map(|p| (f32::from(*p) * 0.4) as u8).collect();
+        let m = mix(&a, &b, 0.5);
+        assert_eq!(dissolve_score(&a, &a, &m, &b, &b), None);
+    }
+
+    #[test]
+    fn steady_change_around_the_window_is_not_a_dissolve() {
+        // Gerak terus-menerus: sebelum dan sesudah jendela juga berubah banyak.
+        let (p, a, b, n) = (tex(5), tex(1), tex(2), tex(6));
+        let m = mix(&a, &b, 0.5);
+        assert_eq!(dissolve_score(&p, &a, &m, &b, &n), None);
+    }
+
+    #[test]
+    fn hard_change_without_a_blend_is_not_a_dissolve() {
+        // Frame tengah sudah shot B (potongan keras, urusan scdet).
+        let (a, b) = (tex(1), tex(2));
+        assert_eq!(dissolve_score(&a, &a, &b, &b, &b), None);
     }
 
     #[test]

@@ -103,6 +103,36 @@ pub fn cuts_from_scores(frames: &[(f64, f64)], threshold: f64) -> Vec<f64> {
     cuts
 }
 
+/// Dissolve yang lebih dekat dari ini ke potongan keras, atau ke dissolve
+/// berikutnya, dianggap peristiwa yang sama.
+pub const GRADUAL_MERGE_S: f64 = 1.0;
+
+/// Gabungkan potongan keras dengan pusat dissolve `(waktu, kekuatan)`:
+/// dissolve yang berurutan menjadi satu (yang terkuat), dan dissolve di dekat
+/// potongan keras dibuang.
+pub fn add_gradual(cuts: &[f64], gradual: &[(f64, f32)]) -> Vec<f64> {
+    let mut groups: Vec<(f64, f32, f64)> = Vec::new(); // (waktu terbaik, kekuatan, waktu terakhir)
+    for &(t, s) in gradual {
+        match groups.last_mut() {
+            Some(g) if t - g.2 <= GRADUAL_MERGE_S => {
+                if s > g.1 {
+                    (g.0, g.1) = (t, s);
+                }
+                g.2 = t;
+            }
+            _ => groups.push((t, s, t)),
+        }
+    }
+    let mut out: Vec<f64> = cuts.to_vec();
+    for (t, _, _) in groups {
+        if cuts.iter().all(|c| (c - t).abs() > GRADUAL_MERGE_S) {
+            out.push(t);
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out
+}
+
 /// Ubah daftar potongan menjadi shot yang menutup seluruh durasi.
 pub fn shots_from_cuts(cuts: &[f64], duration_s: f64) -> Vec<Shot> {
     if !(duration_s.is_finite() && duration_s > 0.0) {
@@ -246,6 +276,23 @@ lavfi.scd.time=4.04
         let mut s = vec![0.0; 60];
         s[30] = 4.9;
         assert!(cuts_from_scores(&frames(&s, 10.0), 10.0).is_empty());
+    }
+
+    #[test]
+    fn gradual_cuts_join_hard_cuts() {
+        // Satu dissolve terbaca di beberapa frame berurutan: ambil yang terkuat.
+        // Dissolve di dekat potongan keras sudah terwakili potongan itu.
+        let got = add_gradual(
+            &[10.0],
+            &[
+                (5.0, 0.2),
+                (5.25, 0.3),
+                (5.5, 0.1),
+                (10.5, 0.4),
+                (20.0, 0.1),
+            ],
+        );
+        assert_eq!(got, vec![5.25, 10.0, 20.0]);
     }
 
     #[test]

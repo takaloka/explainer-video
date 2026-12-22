@@ -235,6 +235,7 @@ mod tests {
                     edges: 0.0,
                     still: 0.0,
                     flat: 0.0,
+                    dissolve: 0.0,
                     motion: None,
                 }
             })

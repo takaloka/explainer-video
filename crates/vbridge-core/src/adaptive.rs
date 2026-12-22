@@ -306,8 +306,15 @@ fn visual_path(
     faces: Option<&dyn FaceDetector>,
 ) -> Result<VisualOut> {
     let cuts = detect_cuts(input, info.video_stream, opts.scene_threshold)?;
-    let shots = shots_from_cuts(&cuts, info.duration_s);
     let stats = proxy_stats(input, info)?;
+    // Dissolve yang tidak tertangkap scdet (skornya rendah).
+    let gradual: Vec<(f64, f32)> = stats
+        .iter()
+        .filter(|f| f.dissolve > 0.0)
+        .map(|f| (f.t_s, f.dissolve))
+        .collect();
+    let cuts = crate::shots::add_gradual(&cuts, &gradual);
+    let shots = shots_from_cuts(&cuts, info.duration_s);
     let last_ok = (info.video_end_s - LAST_FRAME_MARGIN_S).max(0.0);
     let faces = shots
         .iter()
