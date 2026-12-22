@@ -65,6 +65,16 @@ const COARSE_SEARCH: i32 = 5;
 const INLIER_PX: f32 = 1.0;
 /// Sisa (piksel) yang dianggap objek bergerak.
 const LOCAL_PX: f32 = 1.5;
+/// Blok bertekstur yang rerata |selisih| per pikselnya di posisi yang sama
+/// tidak lebih dari ini dianggap tidak berubah.
+pub const STILL_DIFF: f32 = 1.5;
+/// Bila sekurangnya porsi blok bertekstur ini tidak berubah, kamera diam dan
+/// yang bergerak adalah objek. Pada video asli, kamera yang bergerak memberi
+/// porsi 0 sampai 0,01; kamera diam dengan orang atau mobil besar yang
+/// bergerak 0,1 sampai 0,7 (latar polos memberi sedikit blok bertekstur).
+/// Dikalibrasi dengan set video asli `eval/`. Batasan: logo atau teks diam
+/// yang menutupi 10% blok bertekstur membuat geser kamera terbaca diam.
+pub const STATIC_SHARE: f32 = 0.10;
 
 /// Perkirakan gerak global dari `prev` ke `cur` (abu-abu, `w`×`h`).
 pub fn estimate(prev: &[u8], cur: &[u8], w: usize, h: usize) -> GlobalMotion {
@@ -91,7 +101,20 @@ pub fn estimate(prev: &[u8], cur: &[u8], w: usize, h: usize) -> GlobalMotion {
         return GlobalMotion::default();
     }
 
-    let (gx, gy) = global_translation(&a0, &b0, w, h);
+    // Kamera diam bila cukup banyak blok bertekstur persis di tempatnya.
+    let still = blocks
+        .iter()
+        .filter(|&&(x, y)| {
+            block_sad(&a0, &b0, w, x, y, x as i32, y as i32) / (BLOCK * BLOCK) as f32 <= STILL_DIFF
+        })
+        .count() as f32
+        / blocks.len() as f32;
+    let camera_still = still >= STATIC_SHARE;
+    let (gx, gy) = if camera_still {
+        (0, 0)
+    } else {
+        global_translation(&a0, &b0, w, h)
+    };
 
     // Vektor per blok: (pusat x, pusat y terpusat, u, v).
     let (cx, cy) = ((w as f32 - 1.0) / 2.0, (h as f32 - 1.0) / 2.0);
@@ -111,7 +134,15 @@ pub fn estimate(prev: &[u8], cur: &[u8], w: usize, h: usize) -> GlobalMotion {
     let mut vs: Vec<f32> = vecs.iter().map(|v| v[3]).collect();
     let mut model = [1.0, 0.0, median(&mut us), median(&mut vs)];
     let mut inliers: Vec<bool> = vec![true; vecs.len()];
-    for thr in [3.0, 2.0, 1.5, INLIER_PX, INLIER_PX] {
+    if camera_still {
+        model = [1.0, 0.0, 0.0, 0.0];
+    }
+    let rounds: &[f32] = if camera_still {
+        &[]
+    } else {
+        &[3.0, 2.0, 1.5, INLIER_PX, INLIER_PX]
+    };
+    for &thr in rounds {
         for (i, v) in vecs.iter().enumerate() {
             inliers[i] = residual(&model, v) <= thr;
         }
@@ -134,7 +165,11 @@ pub fn estimate(prev: &[u8], cur: &[u8], w: usize, h: usize) -> GlobalMotion {
         dy: ty,
         scale: (a * a + b * b).sqrt(),
         rot: b.atan2(a),
-        valid: n_in as f32 / vecs.len() as f32,
+        valid: if camera_still {
+            (n_in as f32 / vecs.len() as f32).max(still)
+        } else {
+            n_in as f32 / vecs.len() as f32
+        },
         local,
     }
 }
@@ -637,5 +672,45 @@ mod tests {
         let l = m.local.expect("objek bergerak harus terdeteksi");
         assert!(l.cx > 0.6, "{l:?}");
         assert!(l.vx > 2.0 && l.vy.abs() < 1.0, "{l:?}");
+    }
+    #[test]
+    fn static_background_beats_large_moving_object() {
+        // Kamera diam: hanya pita kiri 40 px yang latar; objek bertekstur besar
+        // (3/4 frame) bergeser (3, 1) px. Dulu model mengikuti objek.
+        let bg = frame(0.0, 0.0, 1.0, 0.0);
+        let (b, bw, bh) = (texture(200, 120, 31), 200, 120);
+        let paste = |tx: f32, ty: f32| {
+            let obj = render(&b, bw, bh, W, H, |x, y| (x - tx + 20.0, y - ty + 15.0));
+            let mut f = bg.clone();
+            for y in 0..H {
+                for x in 40..W {
+                    f[y * W + x] = obj[y * W + x];
+                }
+            }
+            f
+        };
+        let m = estimate(&paste(0.0, 0.0), &paste(3.0, 1.0), W, H);
+        assert!(m.dx.abs() < 0.3 && m.dy.abs() < 0.3, "{m:?}");
+        assert!((m.scale - 1.0).abs() < 0.002, "{m:?}");
+        let l = m.local.expect("objek besar harus terbaca objek");
+        assert!(l.vx > 2.0, "{l:?}");
+    }
+
+    #[test]
+    fn small_static_logo_does_not_stop_a_pan() {
+        // Logo diam 16x16 di pojok (sekitar 3% blok) di atas kamera yang geser.
+        let logo = texture(16, 16, 5);
+        let stamp = |mut f: Vec<u8>| {
+            for y in 0..16 {
+                for x in 0..16 {
+                    f[(4 + y) * W + 4 + x] = logo[y * 16 + x] as u8;
+                }
+            }
+            f
+        };
+        let a = stamp(frame(0.0, 0.0, 1.0, 0.0));
+        let b = stamp(frame(-4.0, 0.0, 1.0, 0.0));
+        let m = estimate(&a, &b, W, H);
+        assert!((m.dx + 4.0).abs() < 0.3, "{m:?}");
     }
 }
