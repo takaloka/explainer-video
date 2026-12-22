@@ -13,6 +13,7 @@ pub mod faces;
 pub mod fbank;
 pub mod frames;
 pub mod gpu;
+pub mod longform;
 pub mod motion;
 pub mod ocr;
 #[cfg(feature = "ocr")]

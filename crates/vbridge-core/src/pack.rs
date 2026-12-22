@@ -86,6 +86,26 @@ pub struct PackOptions {
     pub max_images: usize,
     /// Model tujuan: bentuk badan permintaan dan rumus token gambar.
     pub target: Target,
+    /// Frame yang lebih besar dikecilkan ke sisi panjang ini (pemangkas saja;
+    /// dipakai tahap 1 video panjang).
+    pub max_long_side: Option<u32>,
+    /// Sisipkan judul potongan setiap sekian detik (tahap 1 video panjang).
+    pub chunk_s: Option<f64>,
+}
+
+impl Default for PackOptions {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            prompt: "Ringkas isi video ini secara berurutan dan sebut waktu (detik) tiap kejadian."
+                .into(),
+            max_tokens: 4096,
+            max_images: DEFAULT_MAX_IMAGES,
+            target: Target::Claude,
+            max_long_side: None,
+            chunk_s: None,
+        }
+    }
 }
 
 /// Ringkasan isi payload.
@@ -365,7 +385,24 @@ fn assemble(
     push_text(&mut content, intro);
 
     let mut frame_index = 0usize;
+    let mut chunk: Option<u64> = None;
     for (si, seg) in timeline.segments.iter().enumerate() {
+        if let Some(len) = opts.chunk_s.filter(|l| *l > 0.0) {
+            let k = (seg.start_s / len).floor().max(0.0) as u64;
+            if chunk != Some(k) {
+                chunk = Some(k);
+                let end = (len * (k + 1) as f64).min(m.duration_s);
+                push_text(
+                    &mut content,
+                    format!(
+                        "=== Potongan {}: {:.0} s sampai {:.0} s ===",
+                        k + 1,
+                        len * k as f64,
+                        end
+                    ),
+                );
+            }
+        }
         let mut header = format!(
             "[{:.3} s sampai {:.3} s] segmen {}, shot {}",
             seg.start_s, seg.end_s, seg.id, seg.shot_id
@@ -475,11 +512,24 @@ pub const SCREEN_MIN_SIDE: u32 = 768;
 struct FrameItem {
     t_s: f64,
     priority: u8,
+    /// Ukuran terbesar yang boleh dikirim (ukuran file, atau dibatasi `max_long_side`).
     native: (u32, u32),
+    /// `native` lebih kecil dari file, jadi harus dikecilkan.
+    resize_native: bool,
     smaller: Option<(u32, u32)>,
 }
 
-fn frame_items(timeline: &Timeline, target: Target) -> Vec<FrameItem> {
+impl FrameItem {
+    fn native_choice(&self) -> Choice {
+        if self.resize_native {
+            Choice::Resize(self.native.0, self.native.1)
+        } else {
+            Choice::Native
+        }
+    }
+}
+
+fn frame_items(timeline: &Timeline, target: Target, cap: Option<u32>) -> Vec<FrameItem> {
     use crate::budget::next_tier;
     use crate::profile::Profile;
     use crate::sampler::reason_priority;
@@ -497,7 +547,11 @@ fn frame_items(timeline: &Timeline, target: Target) -> Vec<FrameItem> {
             }
             // Rekaman layar langsung ke SCREEN_MIN_SIDE (teksnya ikut sebagai
             // baris OCR); lainnya turun satu tingkat.
-            let long = f.w.max(f.h);
+            let (nw, nh) = match cap {
+                Some(c) if f.w.max(f.h) > c => crate::frames::target_dims(f.w, f.h, c),
+                _ => (f.w, f.h),
+            };
+            let long = nw.max(nh);
             let tier = if screen {
                 (long > SCREEN_MIN_SIDE).then_some(SCREEN_MIN_SIDE)
             } else {
@@ -507,11 +561,12 @@ fn frame_items(timeline: &Timeline, target: Target) -> Vec<FrameItem> {
             // satu petak tetap 258 token).
             let smaller = tier
                 .map(|t| crate::frames::target_dims(f.w, f.h, t))
-                .filter(|&(w, h)| target.image_tokens(w, h) < target.image_tokens(f.w, f.h));
+                .filter(|&(w, h)| target.image_tokens(w, h) < target.image_tokens(nw, nh));
             items.push(FrameItem {
                 t_s: f.t_s,
                 priority,
-                native: (f.w, f.h),
+                native: (nw, nh),
+                resize_native: (nw, nh) != (f.w, f.h),
                 smaller,
             });
         }
@@ -578,7 +633,7 @@ pub fn phase1_equivalent_budget(timeline: &Timeline, opts: &PackOptions) -> u64 
         .max(1);
     let images = opts.target.image_tokens(w, h) * phase1_segments as u64;
     let phase1 = ((text + images) as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64;
-    let items = frame_items(timeline, opts.target);
+    let items = frame_items(timeline, opts.target, None);
     let floor = floor_frame_cost(&items, &frame_order(&items), opts.max_images, opts.target);
     let clean = text_tokens(timeline, opts, true, &none).unwrap_or(text);
     let minimum = ((clean + floor) as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64;
@@ -601,7 +656,7 @@ pub fn build_claude_request_budget(
 ) -> Result<(Value, PackStats)> {
     validate(opts)?;
     let available = (budget_tokens as f64 * (1.0 - BUDGET_RESERVE)).floor() as u64;
-    let items = frame_items(timeline, opts.target);
+    let items = frame_items(timeline, opts.target, opts.max_long_side);
     let order = frame_order(&items);
 
     // Teks Fase 1 dulu: wajib.
@@ -655,7 +710,7 @@ pub fn build_claude_request_budget(
             }
             let (c, (w, h)) = match (downscale, items[i].smaller) {
                 (true, Some(d)) => (Choice::Resize(d.0, d.1), d),
-                _ => (Choice::Native, items[i].native),
+                _ => (items[i].native_choice(), items[i].native),
             };
             let cost = opts.target.image_tokens(w, h);
             if used + cost <= room {
@@ -668,7 +723,7 @@ pub fn build_claude_request_budget(
     };
     let small_or_native = |i: usize| match items[i].smaller {
         Some(d) => (Choice::Resize(d.0, d.1), d),
-        None => (Choice::Native, items[i].native),
+        None => (items[i].native_choice(), items[i].native),
     };
     // Semua kandidat (paling banyak max_images) muat bila frame berprioritas
     // terendah dikecilkan dulu satu per satu?
@@ -676,7 +731,7 @@ pub fn build_claude_request_budget(
     let mut choice = vec![Choice::Drop; items.len()];
     let mut total: u64 = 0;
     for &i in &candidates {
-        choice[i] = Choice::Native;
+        choice[i] = items[i].native_choice();
         total += opts
             .target
             .image_tokens(items[i].native.0, items[i].native.1);
@@ -1205,7 +1260,7 @@ mod tests {
             prompt: "Apa yang terjadi?".into(),
             max_tokens: 4096,
             max_images,
-            target: Target::Claude,
+            ..PackOptions::default()
         }
     }
 
@@ -1270,10 +1325,10 @@ mod tests {
                 (f.w, f.h) = (768, 432);
             }
         }
-        let items = frame_items(&tl, Target::Claude);
+        let items = frame_items(&tl, Target::Claude, None);
         assert!(items.iter().all(|i| i.smaller.is_some()));
         assert!(
-            frame_items(&tl, Target::Gemini)
+            frame_items(&tl, Target::Gemini, None)
                 .iter()
                 .all(|i| i.smaller.is_none())
         );

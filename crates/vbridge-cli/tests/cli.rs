@@ -838,3 +838,209 @@ fn send_without_api_key_says_which_variable() {
     let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
     assert!(stderr.contains("ANTHROPIC_API_KEY"), "{stderr}");
 }
+
+/// Timeline sintetis video `duration` detik, segmen 30 s, satu frame 640x360 per segmen.
+fn synthetic_long(dir: &std::path::Path, duration: f64) {
+    use vbridge_core::timeline::{FrameRef, MediaSection, Segment, Timeline};
+    use vbridge_core::transcribe::TranscriptSegment;
+    std::fs::create_dir_all(dir.join("frames")).unwrap();
+    let img = image::RgbImage::from_pixel(640, 360, image::Rgb([30, 60, 200]));
+    let n = (duration / 30.0).ceil() as u32;
+    let segments = (0..n)
+        .map(|i| {
+            let rel = format!("frames/{i:06}_00.jpg");
+            img.save(dir.join(&rel)).unwrap();
+            let start = i as f64 * 30.0;
+            Segment {
+                id: i,
+                shot_id: i,
+                start_s: start,
+                end_s: (start + 30.0).min(duration),
+                profile: Some(vbridge_core::profile::Profile::Cinematic),
+                frames: vec![FrameRef {
+                    t_s: start + 1.0,
+                    path: rel,
+                    w: 640,
+                    h: 360,
+                    reason: "awal_shot".into(),
+                }],
+                transcript: vec![TranscriptSegment {
+                    start_s: start + 2.0,
+                    end_s: start + 4.0,
+                    speaker: None,
+                    text: format!("kalimat nomor {i}"),
+                }],
+                ..Default::default()
+            }
+        })
+        .collect();
+    let tl = Timeline {
+        version: "0.3".into(),
+        media: MediaSection {
+            file: "panjang.mp4".into(),
+            duration_s: duration,
+            width: 1280,
+            height: 720,
+            audio_tracks: 1,
+            ..Default::default()
+        },
+        speakers: Vec::new(),
+        segments,
+    };
+    std::fs::write(dir.join("timeline.json"), serde_json::to_vec(&tl).unwrap()).unwrap();
+}
+
+fn claude_answer(text: &str) -> String {
+    serde_json::json!({"type": "message", "content": [{"type": "text", "text": text}],
+        "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 5}})
+    .to_string()
+}
+
+#[test]
+fn pack_overview_and_detail_stages() {
+    let dir = tempfile::tempdir().unwrap();
+    synthetic_long(dir.path(), 1500.0);
+    let p1 = dir.path().join("p1.json");
+    vbridge()
+        .arg("pack")
+        .arg(dir.path())
+        .args([
+            "--model",
+            "m",
+            "--stage",
+            "overview",
+            "--prompt",
+            "Kapan kalimat 21?",
+            "-o",
+        ])
+        .arg(&p1)
+        .assert()
+        .success();
+    let body = std::fs::read_to_string(&p1).unwrap();
+    assert!(
+        body.contains("=== Potongan 5: 1200 s sampai 1500 s ==="),
+        "potongan"
+    );
+    assert!(body.contains("\\\"rentang\\\""));
+
+    // Jawaban tahap 1 yang disimpan `send --out`, dibaca --ranges-from.
+    let answer = dir.path().join("a1.json");
+    std::fs::write(
+        &answer,
+        claude_answer("Mungkin di sini.\n{\"rentang\": [[630, 650]]}"),
+    )
+    .unwrap();
+    let p2 = dir.path().join("p2.json");
+    let a = vbridge()
+        .arg("pack")
+        .arg(dir.path())
+        .args([
+            "--model",
+            "m",
+            "--stage",
+            "detail",
+            "--prompt",
+            "Kapan kalimat 21?",
+            "--ranges-from",
+        ])
+        .arg(&answer)
+        .arg("-o")
+        .arg(&p2)
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&a.get_output().stdout).to_string();
+    assert!(stdout.contains("2 gambar"), "{stdout}");
+    let body = std::fs::read_to_string(&p2).unwrap();
+    assert!(body.contains("kalimat nomor 21") && body.contains("kalimat nomor 20"));
+    assert!(!body.contains("kalimat nomor 3\"") && !body.contains("kalimat nomor 22"));
+
+    // --ranges langsung, dan detail tanpa rentang ditolak.
+    vbridge()
+        .arg("pack")
+        .arg(dir.path())
+        .args([
+            "--model",
+            "m",
+            "--stage",
+            "detail",
+            "--ranges",
+            "10:00-10:30",
+            "-o",
+        ])
+        .arg(&p2)
+        .assert()
+        .success();
+    vbridge()
+        .arg("pack")
+        .arg(dir.path())
+        .args(["--model", "m", "--stage", "detail", "-o"])
+        .arg(&p2)
+        .assert()
+        .failure();
+}
+
+#[test]
+fn ask_runs_two_stages_for_a_long_video() {
+    let dir = tempfile::tempdir().unwrap();
+    synthetic_long(dir.path(), 1500.0);
+    let api = FakeApi::start(vec![
+        (
+            200,
+            claude_answer("Bagian penting di menit 10.\n{\"rentang\": [[600, 660]]}"),
+        ),
+        (200, claude_answer("Kalimat 21 di detik 632.")),
+    ]);
+    let a = no_proxy(&mut vbridge())
+        .env("ANTHROPIC_API_KEY", "k")
+        .arg("ask")
+        .arg(dir.path())
+        .args([
+            "--model",
+            "m",
+            "--prompt",
+            "Kapan kalimat 21?",
+            "--endpoint",
+            &api.url,
+        ])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&a.get_output().stdout).to_string();
+    let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
+    assert_eq!(stdout.trim(), "Kalimat 21 di detik 632.");
+    assert!(
+        stderr.contains("Tahap 1") && stderr.contains("600.0 s sampai 660.0 s"),
+        "{stderr}"
+    );
+    let reqs = api.requests();
+    let first = String::from_utf8_lossy(&reqs[0].2).to_string();
+    let second = String::from_utf8_lossy(&reqs[1].2).to_string();
+    assert!(first.contains("Potongan 1") && first.contains("kalimat nomor 0"));
+    assert!(second.contains("tahap 2") && second.contains("kalimat nomor 20"));
+    assert!(!second.contains("kalimat nomor 0\""));
+}
+
+#[test]
+fn ask_short_video_is_one_request() {
+    let dir = tempfile::tempdir().unwrap();
+    synthetic_long(dir.path(), 300.0);
+    let api = FakeApi::start(vec![(200, claude_answer("Satu tahap."))]);
+    let a = no_proxy(&mut vbridge())
+        .env("ANTHROPIC_API_KEY", "k")
+        .arg("ask")
+        .arg(dir.path())
+        .args([
+            "--model",
+            "m",
+            "--prompt",
+            "Apa isinya?",
+            "--endpoint",
+            &api.url,
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&a.get_output().stdout).trim(),
+        "Satu tahap."
+    );
+    assert_eq!(api.requests().len(), 1);
+}

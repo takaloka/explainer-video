@@ -28,6 +28,7 @@ serde_json.workspace = true
 ureq = { version = "3.6", default-features = false, features = ["rustls", "gzip"] }
 
 [dev-dependencies]
+image.workspace = true
 assert_cmd.workspace = true
 tempfile.workspace = true
 serde_json.workspace = true

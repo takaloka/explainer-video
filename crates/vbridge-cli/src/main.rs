@@ -38,6 +38,26 @@ enum Sampler {
     Fixed,
 }
 
+/// Tahap pengemasan.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Stage {
+    /// Seluruh video sekaligus.
+    Full,
+    /// Tahap 1 video panjang.
+    Overview,
+    /// Tahap 2 video panjang.
+    Detail,
+}
+
+/// Kapan `ask` memakai dua tahap.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum TwoStage {
+    /// Bila video lebih dari 20 menit.
+    Auto,
+    Always,
+    Never,
+}
+
 /// Mesin OCR teks layar.
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum OcrEngine {
@@ -155,6 +175,34 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Tanya model tentang video yang sudah dianalisis: susun payload, kirim,
+    /// cetak jawaban. Video lebih dari 20 menit memakai dua tahap (ringkasan per
+    /// 5 menit, lalu hanya rentang yang relevan pada resolusi penuh).
+    Ask {
+        /// Folder yang berisi timeline.json.
+        dir: PathBuf,
+        /// Pertanyaan.
+        #[arg(long)]
+        prompt: String,
+        /// ID model tujuan (wajib).
+        #[arg(long)]
+        model: String,
+        #[arg(long, default_value_t = vbridge_core::pack::Target::Claude)]
+        target: vbridge_core::pack::Target,
+        #[arg(long)]
+        endpoint: Option<String>,
+        #[arg(long, value_enum, default_value_t = TwoStage::Auto)]
+        two_stage: TwoStage,
+        /// Anggaran token permintaan akhir (bawaan seperti `pack`).
+        #[arg(long)]
+        budget: Option<u64>,
+        #[arg(long, default_value_t = DEFAULT_MAX_IMAGES)]
+        max_images: usize,
+        #[arg(long, default_value_t = 4096)]
+        max_tokens: u32,
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+    },
     /// Susun badan permintaan Claude Messages API dari folder hasil `analyze`.
     Pack {
         /// Folder yang berisi timeline.json.
@@ -196,10 +244,173 @@ enum Command {
         /// Gemini dengan --video-uri: resolusi video rendah (sekitar 66 token per detik).
         #[arg(long, requires = "video_uri")]
         low_res: bool,
+        /// Video panjang: `overview` (tahap 1, potongan 5 menit, frame 512 px,
+        /// anggaran bawaan 60000) atau `detail` (tahap 2, hanya --ranges).
+        #[arg(long, value_enum, default_value_t = Stage::Full)]
+        stage: Stage,
+        /// Tahap detail: rentang waktu, misalnya `600-660,12:30-14:05`.
+        #[arg(long, conflicts_with = "ranges_from")]
+        ranges: Option<String>,
+        /// Tahap detail: file jawaban tahap 1 (JSON dari `send --out`, atau teks).
+        #[arg(long)]
+        ranges_from: Option<PathBuf>,
         /// File JSON keluaran.
         #[arg(short, long)]
         out: PathBuf,
     },
+}
+
+/// Payload yang sudah disusun.
+struct Built {
+    body: serde_json::Value,
+    stats: vbridge_core::pack::PackStats,
+    /// Keterangan anggaran bawaan untuk ringkasan.
+    default_note: &'static str,
+}
+
+fn load_timeline(dir: &Path) -> Result<Timeline> {
+    let path = dir.join("timeline.json");
+    if !path.is_file() {
+        bail!(
+            "{} tidak ada. Jalankan dulu: vbridge analyze <video> -o {}",
+            path.display(),
+            dir.display()
+        );
+    }
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("gagal membaca {}", path.display()))?;
+    serde_json::from_str(&text)
+        .with_context(|| format!("{} bukan timeline yang valid", path.display()))
+}
+
+/// Seluruh video. Timeline adaptive (ada profil) mendapat anggaran bawaan
+/// setara Fase 1; timeline Fase 1 tetap dikemas seperti dulu.
+fn build_full(
+    timeline: &Timeline,
+    dir: &Path,
+    opts: &PackOptions,
+    budget: Option<u64>,
+    no_budget: bool,
+) -> Result<Built> {
+    let adaptive = timeline.segments.iter().any(|s| s.profile.is_some());
+    let (budget, default_note) = match budget {
+        Some(b) => (Some(b), ""),
+        None if adaptive && !no_budget => (
+            Some(vbridge_core::pack::phase1_equivalent_budget(timeline, opts)),
+            " setara Fase 1",
+        ),
+        None => (None, ""),
+    };
+    let (body, stats) = match budget {
+        Some(b) => build_claude_request_budget(timeline, dir, opts, b)?,
+        None => build_claude_request(timeline, dir, opts)?,
+    };
+    Ok(Built {
+        body,
+        stats,
+        default_note,
+    })
+}
+
+/// Tahap 1 video panjang.
+fn build_overview(
+    timeline: &Timeline,
+    dir: &Path,
+    opts: &PackOptions,
+    budget: Option<u64>,
+) -> Result<Built> {
+    use vbridge_core::longform::{OVERVIEW_BUDGET, overview_options};
+    let (body, stats) = build_claude_request_budget(
+        timeline,
+        dir,
+        &overview_options(opts),
+        budget.unwrap_or(OVERVIEW_BUDGET),
+    )?;
+    Ok(Built {
+        body,
+        stats,
+        default_note: if budget.is_none() {
+            " bawaan tahap 1"
+        } else {
+            ""
+        },
+    })
+}
+
+/// Tahap 2 video panjang: hanya segmen di `ranges`.
+fn build_detail(
+    timeline: &Timeline,
+    dir: &Path,
+    opts: &PackOptions,
+    budget: Option<u64>,
+    no_budget: bool,
+    ranges: &[(f64, f64)],
+) -> Result<Built> {
+    use vbridge_core::longform::{DETAIL_PAD_S, detail_prompt, restrict};
+    let part = restrict(timeline, ranges, DETAIL_PAD_S)?;
+    let opts = PackOptions {
+        prompt: detail_prompt(&opts.prompt, ranges),
+        ..opts.clone()
+    };
+    build_full(&part, dir, &opts, budget, no_budget)
+}
+
+/// Rentang dari jawaban tahap 1 yang disimpan: badan JSON API, atau teks biasa.
+fn ranges_from_file(
+    file: &Path,
+    target: vbridge_core::pack::Target,
+    duration_s: f64,
+) -> Result<Vec<(f64, f64)>> {
+    let text = std::fs::read_to_string(file)
+        .with_context(|| format!("gagal membaca {}", file.display()))?;
+    let answer = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| {
+            vbridge_core::answer::parse(target, &v)
+                .or_else(|_| {
+                    let other = match target {
+                        vbridge_core::pack::Target::Claude => vbridge_core::pack::Target::Gemini,
+                        vbridge_core::pack::Target::Gemini => vbridge_core::pack::Target::Claude,
+                    };
+                    vbridge_core::answer::parse(other, &v)
+                })
+                .ok()
+        })
+        .map(|a| a.text)
+        .unwrap_or(text);
+    Ok(vbridge_core::longform::parse_ranges(&answer, duration_s)?)
+}
+
+fn pack_summary(b: &Built, bytes: usize, out: &Path) -> String {
+    let stats = &b.stats;
+    let budget_note = stats
+        .budget_tokens
+        .map(|budget| {
+            let lines = if stats.text_lines_dropped > 0 {
+                format!(
+                    ", {} catatan atau baris teks layar dibuang",
+                    stats.text_lines_dropped
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                ", anggaran {budget} token{}, {} gambar dikecilkan{lines}",
+                b.default_note, stats.images_downscaled
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "{} gambar ({} dibuang{budget_note}), perkiraan token: gambar {}, teks {}, \
+         {:.0} token per menit video. Ukuran {:.1} MB: {}",
+        stats.images,
+        stats.images_dropped,
+        stats.image_tokens_est,
+        stats.text_tokens_est,
+        stats.tokens_per_min,
+        bytes as f64 / 1_000_000.0,
+        out.display()
+    )
 }
 
 /// Perangkat ONNX untuk baris "Perangkat:".
@@ -558,87 +769,64 @@ fn run(cli: Cli) -> Result<()> {
             video_uri,
             video_mime,
             low_res,
+            stage,
+            ranges,
+            ranges_from,
             out,
         } => {
-            let path = dir.join("timeline.json");
-            if !path.is_file() {
-                bail!(
-                    "{} tidak ada. Jalankan dulu: vbridge analyze <video> -o {}",
-                    path.display(),
-                    dir.display()
-                );
-            }
-            let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("gagal membaca {}", path.display()))?;
-            let timeline: Timeline = serde_json::from_str(&text)
-                .with_context(|| format!("{} bukan timeline yang valid", path.display()))?;
+            let timeline = load_timeline(&dir)?;
             let opts = PackOptions {
                 model,
                 prompt,
                 max_tokens,
                 max_images,
                 target,
+                ..PackOptions::default()
             };
             if video_uri.is_some() && target != vbridge_core::pack::Target::Gemini {
                 bail!("--video-uri hanya untuk --target gemini");
             }
-            // Timeline adaptive (ada profil) mendapat anggaran bawaan setara Fase 1;
-            // timeline Fase 1 tetap dikemas seperti dulu.
-            let adaptive = timeline.segments.iter().any(|s| s.profile.is_some());
-            let (budget, default_note) = match budget {
-                Some(b) => (Some(b), ""),
-                None if adaptive && !no_budget => (
-                    Some(vbridge_core::pack::phase1_equivalent_budget(
-                        &timeline, &opts,
-                    )),
-                    " setara Fase 1",
-                ),
-                None => (None, ""),
+            if stage != Stage::Detail && (ranges.is_some() || ranges_from.is_some()) {
+                bail!("--ranges dan --ranges-from hanya untuk --stage detail");
+            }
+            let built = match (&video_uri, stage) {
+                (Some(uri), Stage::Full) => {
+                    let (body, stats) = vbridge_core::pack::build_gemini_video_request(
+                        &timeline,
+                        &opts,
+                        &vbridge_core::pack::VideoRef {
+                            uri: uri.clone(),
+                            mime_type: video_mime,
+                        },
+                        low_res,
+                    )?;
+                    Built {
+                        body,
+                        stats,
+                        default_note: "",
+                    }
+                }
+                (Some(_), _) => bail!("--video-uri tidak dipakai bersama --stage"),
+                (None, Stage::Full) => build_full(&timeline, &dir, &opts, budget, no_budget)?,
+                (None, Stage::Overview) => build_overview(&timeline, &dir, &opts, budget)?,
+                (None, Stage::Detail) => {
+                    let duration = timeline.media.duration_s;
+                    let r = match (ranges, ranges_from) {
+                        (Some(list), _) => {
+                            vbridge_core::longform::parse_range_list(&list, duration)?
+                        }
+                        (None, Some(file)) => ranges_from_file(&file, target, duration)?,
+                        (None, None) => {
+                            bail!("--stage detail butuh --ranges atau --ranges-from")
+                        }
+                    };
+                    build_detail(&timeline, &dir, &opts, budget, no_budget, &r)?
+                }
             };
-            let (body, stats) = match (&video_uri, budget) {
-                (Some(uri), _) => vbridge_core::pack::build_gemini_video_request(
-                    &timeline,
-                    &opts,
-                    &vbridge_core::pack::VideoRef {
-                        uri: uri.clone(),
-                        mime_type: video_mime,
-                    },
-                    low_res,
-                )?,
-                (None, Some(b)) => build_claude_request_budget(&timeline, &dir, &opts, b)?,
-                (None, None) => build_claude_request(&timeline, &dir, &opts)?,
-            };
-            let bytes = serde_json::to_vec(&body)?;
+            let bytes = serde_json::to_vec(&built.body)?;
             std::fs::write(&out, &bytes)
                 .with_context(|| format!("gagal menulis {}", out.display()))?;
-            let budget_note = stats
-                .budget_tokens
-                .map(|b| {
-                    let lines = if stats.text_lines_dropped > 0 {
-                        format!(
-                            ", {} catatan atau baris teks layar dibuang",
-                            stats.text_lines_dropped
-                        )
-                    } else {
-                        String::new()
-                    };
-                    format!(
-                        ", anggaran {b} token{default_note}, {} gambar dikecilkan{lines}",
-                        stats.images_downscaled
-                    )
-                })
-                .unwrap_or_default();
-            println!(
-                "{} gambar ({} dibuang{budget_note}), perkiraan token: gambar {}, teks {}, \
-                 {:.0} token per menit video. Ukuran {:.1} MB: {}",
-                stats.images,
-                stats.images_dropped,
-                stats.image_tokens_est,
-                stats.text_tokens_est,
-                stats.tokens_per_min,
-                bytes.len() as f64 / 1_000_000.0,
-                out.display()
-            );
+            println!("{}", pack_summary(&built, bytes.len(), &out));
             if target == vbridge_core::pack::Target::Gemini {
                 println!(
                     "Kirim ke: {}/v1beta/models/{}:generateContent (vbridge send --target gemini)",
@@ -646,6 +834,63 @@ fn run(cli: Cli) -> Result<()> {
                     opts.model
                 );
             }
+        }
+        Command::Ask {
+            dir,
+            prompt,
+            model,
+            target,
+            endpoint,
+            two_stage,
+            budget,
+            max_images,
+            max_tokens,
+            timeout,
+        } => {
+            let timeline = load_timeline(&dir)?;
+            let opts = PackOptions {
+                model: model.clone(),
+                prompt,
+                max_tokens,
+                max_images,
+                target,
+                ..PackOptions::default()
+            };
+            let c = client::Client::from_env(
+                target,
+                Some(model),
+                endpoint,
+                std::time::Duration::from_secs(timeout),
+            )?;
+            let two = match two_stage {
+                TwoStage::Always => true,
+                TwoStage::Never => false,
+                TwoStage::Auto => vbridge_core::longform::is_long(&timeline),
+            };
+            let final_body = if two {
+                let first = build_overview(&timeline, &dir, &opts, None)?;
+                eprintln!(
+                    "Tahap 1: {} gambar, sekitar {} token",
+                    first.stats.images,
+                    first.stats.image_tokens_est + first.stats.text_tokens_est
+                );
+                let (answer, _) = c.send(&serde_json::to_vec(&first.body)?)?;
+                eprintln!("Jawaban tahap 1: {}", answer.text.trim());
+                let r =
+                    vbridge_core::longform::parse_ranges(&answer.text, timeline.media.duration_s)?;
+                eprintln!(
+                    "Tahap 2: {}",
+                    r.iter()
+                        .map(|(a, b)| format!("{a:.1} s sampai {b:.1} s"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                build_detail(&timeline, &dir, &opts, budget, false, &r)?.body
+            } else {
+                build_full(&timeline, &dir, &opts, budget, false)?.body
+            };
+            let (answer, _) = c.send(&serde_json::to_vec(&final_body)?)?;
+            print_answer(&answer);
         }
         Command::Send {
             payload,
