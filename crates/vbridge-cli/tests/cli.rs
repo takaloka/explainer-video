@@ -353,6 +353,40 @@ fn ocr_needs_adaptive_sampler() {
     assert!(e.contains("--sampler adaptive"), "{e}");
 }
 
+#[test]
+fn unknown_ocr_engine_is_rejected() {
+    let e = analyze_fails(&["--ocr-engine", "tesseract"]);
+    assert!(e.contains("ppocr") && e.contains("ocrs"), "{e}");
+}
+
+#[cfg(not(feature = "onnx"))]
+#[test]
+fn ppocr_without_onnx_feature_says_how_to_build() {
+    let e = analyze_fails(&[
+        "--ocr-engine",
+        "ppocr",
+        "--ocr-det-model",
+        "/x/det.onnx",
+        "--ocr-rec-model",
+        "/x/rec.onnx",
+    ]);
+    assert!(e.contains("--features onnx"), "{e}");
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+fn ppocr_model_path_must_exist() {
+    let e = analyze_fails(&[
+        "--ocr-engine",
+        "ppocr",
+        "--ocr-det-model",
+        "/x/det.onnx",
+        "--ocr-rec-model",
+        "/x/rec.onnx",
+    ]);
+    assert!(e.contains("/x/det.onnx"), "{e}");
+}
+
 #[cfg(not(feature = "ocr"))]
 #[test]
 fn ocr_models_without_feature_say_how_to_build() {

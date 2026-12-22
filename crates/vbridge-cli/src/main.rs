@@ -36,6 +36,16 @@ enum Sampler {
     Fixed,
 }
 
+/// Mesin OCR teks layar.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum OcrEngine {
+    /// ocrs (fitur `ocr`, murni Rust): `text-detection.onnx`, `text-recognition.onnx`.
+    Ocrs,
+    /// PP-OCRv3 lewat ONNX Runtime (fitur `onnx`): `ch_PP-OCRv3_det_infer.onnx`,
+    /// `ch_PP-OCRv3_rec_infer.onnx`. Lebih baik untuk judul bergaya, dengan skor keyakinan.
+    Ppocr,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Analisis video: tulis <OUT>/timeline.json dan <OUT>/frames/.
@@ -88,6 +98,9 @@ enum Command {
         /// Model pengenalan teks ocrs (`text-recognition.onnx`).
         #[arg(long, requires = "ocr_det_model")]
         ocr_rec_model: Option<PathBuf>,
+        /// Mesin OCR untuk --ocr-det-model dan --ocr-rec-model.
+        #[arg(long, value_enum, default_value_t = OcrEngine::Ocrs)]
+        ocr_engine: OcrEngine,
         /// Ambang scdet 0 sampai 100; makin kecil makin peka.
         #[arg(long, default_value_t = vbridge_core::shots::DEFAULT_THRESHOLD)]
         scene_threshold: f64,
@@ -215,12 +228,24 @@ fn load_detectors(
 
 /// Pembaca OCR bila kedua model diberikan (clap sudah memastikan berpasangan).
 fn load_ocr(
+    engine: OcrEngine,
     det: Option<&PathBuf>,
     rec: Option<&PathBuf>,
+    onnxruntime: Option<&PathBuf>,
 ) -> Result<Option<Box<dyn vbridge_core::ocr::TextReader>>> {
     let (Some(det), Some(rec)) = (det, rec) else {
         return Ok(None);
     };
+    match engine {
+        OcrEngine::Ocrs => load_ocrs(det, rec),
+        OcrEngine::Ppocr => load_ppocr(det, rec, onnxruntime),
+    }
+}
+
+fn load_ocrs(
+    det: &PathBuf,
+    rec: &PathBuf,
+) -> Result<Option<Box<dyn vbridge_core::ocr::TextReader>>> {
     #[cfg(feature = "ocr")]
     {
         for m in [det, rec] {
@@ -243,6 +268,34 @@ fn load_ocr(
     }
 }
 
+fn load_ppocr(
+    det: &PathBuf,
+    rec: &PathBuf,
+    onnxruntime: Option<&PathBuf>,
+) -> Result<Option<Box<dyn vbridge_core::ocr::TextReader>>> {
+    #[cfg(feature = "onnx")]
+    {
+        for m in [det, rec] {
+            if !m.is_file() {
+                bail!("file model OCR tidak ditemukan: {}", m.display());
+            }
+        }
+        vbridge_core::onnx::init_runtime(onnxruntime.map(|p| p.as_path()))?;
+        let r =
+            vbridge_core::ppocr::PpOcrReader::new(det, rec).context("gagal memuat model PP-OCR")?;
+        Ok(Some(Box::new(r)))
+    }
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = (rec, onnxruntime);
+        bail!(
+            "--ocr-engine ppocr dengan model {} butuh ONNX Runtime, tetapi vbridge dibangun tanpa itu. \
+             Bangun ulang dengan: cargo build --release --features onnx",
+            det.display()
+        )
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Analyze {
@@ -260,6 +313,7 @@ fn run(cli: Cli) -> Result<()> {
             onnxruntime,
             ocr_det_model,
             ocr_rec_model,
+            ocr_engine,
             scene_threshold,
             max_segment,
         } => {
@@ -289,7 +343,12 @@ fn run(cli: Cli) -> Result<()> {
                 speaker_model.as_ref(),
                 onnxruntime.as_ref(),
             )?;
-            let ocr = load_ocr(ocr_det_model.as_ref(), ocr_rec_model.as_ref())?;
+            let ocr = load_ocr(
+                ocr_engine,
+                ocr_det_model.as_ref(),
+                ocr_rec_model.as_ref(),
+                onnxruntime.as_ref(),
+            )?;
             let opts = AnalyzeOptions {
                 long_side: long_side.unwrap_or(vbridge_core::frames::DEFAULT_LONG_SIDE),
                 scene_threshold,

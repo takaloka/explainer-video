@@ -18,6 +18,7 @@ pub mod ocrs_reader;
 pub mod onnx;
 pub mod pack;
 pub mod pipeline;
+pub mod ppocr;
 pub mod probe;
 pub mod profile;
 pub mod sampler;
