@@ -70,13 +70,17 @@ pub fn ocr_candidate(gray: &[u8], w: usize, h: usize) -> bool {
     })
 }
 
-/// Bersihkan satu baris hasil OCR; `None` bila sampah (kurang dari dua
-/// huruf/angka, atau kurang dari separuhnya huruf/angka).
+/// Bersihkan satu baris hasil OCR; `None` bila sampah: kurang dari tiga
+/// huruf/angka (dua boleh bila ada angka, misalnya "50%"), atau kurang dari
+/// separuhnya huruf/angka.
 pub fn clean_line(s: &str) -> Option<String> {
     let text = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars = text.chars().filter(|c| !c.is_whitespace()).count();
     let alnum = text.chars().filter(|c| c.is_alphanumeric()).count();
-    (alnum >= 2 && alnum * 2 >= chars).then_some(text)
+    let digit = text.chars().any(|c| c.is_ascii_digit());
+    // Dua huruf tanpa angka hampir selalu potongan salah baca.
+    let enough = alnum >= 3 || (alnum >= 2 && digit);
+    (enough && alnum * 2 >= chars).then_some(text)
 }
 
 /// Huruf kecil, hanya huruf/angka dan satu spasi.
@@ -313,8 +317,14 @@ mod tests {
             clean_line("  Ketua   Komunitas "),
             Some("Ketua Komunitas".to_string())
         );
-        assert_eq!(clean_line("!!ab"), Some("!!ab".to_string()));
         assert_eq!(clean_line("Rp 25.000"), Some("Rp 25.000".to_string()));
+        // Potongan dua huruf dari teks bergaya (video asli) adalah sampah;
+        // angka pendek tetap disimpan.
+        for g in ["in", "MO", "iA", "!!ab"] {
+            assert_eq!(clean_line(g), None, "{g:?}");
+        }
+        assert_eq!(clean_line("50%"), Some("50%".to_string()));
+        assert_eq!(clean_line("abc"), Some("abc".to_string()));
     }
 
     #[test]
