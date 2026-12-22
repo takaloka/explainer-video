@@ -138,7 +138,13 @@ pub(crate) fn run(
     let samples: Vec<MotionSample> = visual
         .stats
         .iter()
-        .filter_map(|f| f.motion.map(|m| MotionSample { t_s: f.t_s, m }))
+        .filter_map(|f| {
+            f.motion.map(|m| MotionSample {
+                t_s: f.t_s,
+                m,
+                diff: f.diff,
+            })
+        })
         .collect();
     let dissolves: Vec<f64> = visual
         .stats

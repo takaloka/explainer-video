@@ -9,6 +9,8 @@ use crate::visual::PROXY_FPS;
 pub struct MotionSample {
     pub t_s: f64,
     pub m: GlobalMotion,
+    /// Rerata |selisih| piksel pasang ini, 0..1.
+    pub diff: f32,
 }
 
 /// Kalimat gerak satu segmen; `None` bila tidak bisa diukur atau tidak ada.
@@ -167,6 +169,36 @@ fn magnitude(l: Label, r: [f32; 4]) -> f32 {
 /// diam berlatar polos yang kepalanya bergerak: per pasang 0 sampai 0,6.
 pub const RUN_STILL_SHARE: f32 = 0.03;
 
+/// Selisih piksel median minimal pasang yang tak terukur agar disebut gerak
+/// cepat. Kamera genggam cepat asli: 0,12 sampai 0,23; pasang tak terukur
+/// pada kamera diam muncul sendiri-sendiri.
+pub const FAST_MIN_DIFF: f32 = 0.1;
+
+/// Bila sekurangnya separuh pasang tidak bisa dicocokkan (gerak di luar
+/// jangkauan cari atau buram), gambarnya berubah banyak, dan tidak ada blok
+/// bertekstur yang diam: kamera bergerak cepat tanpa arah yang terukur.
+fn fast_unmeasured(inside: &[&MotionSample], screen: bool) -> Option<String> {
+    if screen || inside.is_empty() {
+        return None;
+    }
+    let mut unk: Vec<&MotionSample> = inside
+        .iter()
+        .copied()
+        .filter(|s| s.m.valid < MIN_VALID)
+        .collect();
+    if unk.len() * 2 < inside.len() {
+        return None;
+    }
+    let med = |v: &mut Vec<f32>| {
+        v.sort_by(|a, b| a.total_cmp(b));
+        v[v.len() / 2]
+    };
+    let mut diffs: Vec<f32> = unk.iter().map(|s| s.diff).collect();
+    let mut still: Vec<f32> = unk.iter_mut().map(|s| s.m.still).collect();
+    (med(&mut diffs) >= FAST_MIN_DIFF && med(&mut still) < RUN_STILL_SHARE)
+        .then(|| "bergerak cepat (arah tidak terukur)".to_string())
+}
+
 /// Pasang frame sedekat ini ke pusat dissolve tidak dipakai: frame campuran
 /// dua shot terbaca zoom atau geser palsu.
 pub const TRANSITION_MARGIN_S: f64 = 1.0;
@@ -214,7 +246,7 @@ pub fn describe(
     let min_run = (MIN_RUN_S * PROXY_FPS).round() as usize;
     if known.len() < min_run || (known.len() * 2 < inside.len() && known.len() < min_known) {
         return MotionText {
-            camera: None,
+            camera: fast_unmeasured(&inside, screen),
             objects,
         };
     }
@@ -379,12 +411,41 @@ mod tests {
     }
 
     #[test]
+    fn fast_unmeasurable_change_is_fast_camera_motion() {
+        // Kamera genggam cepat (video-uji-1 asli): pasang tidak bisa dicocokkan,
+        // tetapi gambar berubah banyak dan tidak ada blok yang diam.
+        let fast = |diff: f32, still: f32| -> Vec<MotionSample> {
+            seq(0.0, 8, |_| GlobalMotion {
+                valid: 0.0,
+                still,
+                ..m(0.0, 0.0, 1.0)
+            })
+            .into_iter()
+            .map(|mut x| {
+                x.diff = diff;
+                x
+            })
+            .collect()
+        };
+        assert_eq!(
+            cam(&fast(0.2, 0.0), 0.0, 2.0).as_deref(),
+            Some("bergerak cepat (arah tidak terukur)")
+        );
+        // Perubahan kecil (frame polos) atau ada blok diam: tetap tidak disebut.
+        assert_eq!(cam(&fast(0.02, 0.0), 0.0, 2.0), None);
+        assert_eq!(cam(&fast(0.2, 0.2), 0.0, 2.0), None);
+        // Rekaman layar tidak punya kamera.
+        assert_eq!(describe(&fast(0.2, 0.0), 0.0, 2.0, W, H, true).camera, None);
+    }
+
+    #[test]
     fn pairs_inside_a_dissolve_are_dropped() {
         // Campuran dua shot terbaca zoom palsu (Big Buck Bunny asli).
         let s: Vec<MotionSample> = (0..41)
             .map(|i| MotionSample {
                 t_s: i as f64 * 0.25,
                 m: GlobalMotion::default(),
+                diff: 0.0,
             })
             .collect();
         let kept: Vec<f64> = without_transitions(s, &[5.0])
@@ -420,6 +481,7 @@ mod tests {
             .map(|i| MotionSample {
                 t_s: start + 0.25 * (i + 1) as f64,
                 m: f(i),
+                diff: 0.0,
             })
             .collect()
     }
