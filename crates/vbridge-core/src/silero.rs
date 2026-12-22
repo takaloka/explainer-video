@@ -40,7 +40,7 @@ impl SileroVad {
         let mut state = vec![0f32; 2 * 128];
         let mut context = vec![0f32; CONTEXT];
         let mut probs = Vec::with_capacity(pcm16k.len() / CHUNK);
-        for chunk in pcm16k.chunks_exact(CHUNK) {
+        for chunk in pcm16k.as_chunks::<CHUNK>().0 {
             let mut input = Vec::with_capacity(CONTEXT + CHUNK);
             input.extend_from_slice(&context);
             input.extend_from_slice(chunk);

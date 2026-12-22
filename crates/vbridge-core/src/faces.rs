@@ -228,7 +228,7 @@ mod ultraface {
             }
             let plane = w * h;
             let mut chw = vec![0f32; 3 * plane];
-            for (i, px) in rgb.chunks_exact(3).enumerate() {
+            for (i, px) in rgb.as_chunks::<3>().0.iter().enumerate() {
                 for c in 0..3 {
                     chw[c * plane + i] = (f32::from(px[c]) - 127.0) / 128.0;
                 }
@@ -243,8 +243,10 @@ mod ultraface {
             let (_, scores) = out["scores"].try_extract_tensor::<f32>().map_err(err)?;
             let (_, boxes) = out["boxes"].try_extract_tensor::<f32>().map_err(err)?;
             let found = scores
-                .chunks_exact(2)
-                .zip(boxes.chunks_exact(4))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(boxes.as_chunks::<4>().0)
                 .filter(|(s, _)| s[1] > FACE_THRESHOLD)
                 .map(|(s, b)| FaceBox {
                     x1: b[0].clamp(0.0, 1.0),
