@@ -236,14 +236,15 @@ fn extras(tl: &Timeline) -> Vec<Extra> {
             }
         }
     }
-    // Frame tersebar merata dalam waktu; dari tiap frame baris teratas dulu,
-    // lalu baris kedua, dan seterusnya.
+    // Frame tersebar merata dalam waktu; dari tiap frame potongan
+    // SCREEN_LINE_CHUNK baris teratas dulu (perintah dan keluarannya
+    // bersebelahan), lalu potongan berikutnya, dan seterusnya.
     let spread =
         crate::budget::priority_order(&frames.iter().map(|f| (f.1, 0u8)).collect::<Vec<_>>());
     let depth = frames.iter().map(|f| f.2.len()).max().unwrap_or(0);
-    for rank in 0..depth {
+    for chunk in (0..depth).step_by(SCREEN_LINE_CHUNK) {
         for &j in &spread {
-            if let Some(&k) = frames[j].2.get(rank) {
+            for &k in frames[j].2.iter().skip(chunk).take(SCREEN_LINE_CHUNK) {
                 out.push(Extra::Screen(frames[j].0, k));
             }
         }
@@ -398,6 +399,9 @@ fn assemble(
 
 /// Bagian anggaran yang disisihkan untuk prompt dan jawaban.
 pub const BUDGET_RESERVE: f64 = 0.10;
+
+/// Baris teks layar dari satu frame masuk berkelompok sebanyak ini.
+pub const SCREEN_LINE_CHUNK: usize = 3;
 
 /// Frame `screen_recording` tidak dikecilkan di bawah sisi panjang ini.
 pub const SCREEN_MIN_SIDE: u32 = 768;
@@ -1105,9 +1109,9 @@ mod tests {
 
     #[test]
     fn screen_lines_are_taken_top_down_from_every_frame() {
-        // Terminal asli: puluhan baris terbaca di frame yang sama. Baris atas
-        // tiap frame (perintah lalu keluarannya) masuk lebih dulu, bukan
-        // baris yang tersebar acak di dalam satu frame.
+        // Terminal asli: puluhan baris terbaca di frame yang sama. Tiga baris
+        // teratas tiap frame (perintah lalu keluarannya) masuk lebih dulu,
+        // bukan baris yang tersebar acak di dalam satu frame.
         use crate::timeline::ScreenText;
         let dir = tempfile::tempdir().unwrap();
         let mut tl = budget_timeline(dir.path(), 512, 288, Profile::ScreenRecording);
@@ -1118,10 +1122,25 @@ mod tests {
         };
         tl.segments[0].on_screen_text = (0..10).map(|k| line(0.5, k)).collect();
         tl.segments[2].on_screen_text = (0..10).map(|k| line(4.5, k)).collect();
+        tl.segments[3].on_screen_text = (0..10).map(|k| line(6.5, k)).collect();
+        // Tiga yang pertama: satu potongan dari satu frame, berurutan.
+        let head: Vec<(usize, usize)> = extras(&tl)
+            .into_iter()
+            .filter_map(|e| match e {
+                Extra::Screen(i, k) => Some((i, k)),
+                _ => None,
+            })
+            .take(3)
+            .collect();
+        assert!(
+            head.iter().all(|h| h.0 == head[0].0) && head.iter().map(|h| h.1).eq(0..3),
+            "{head:?}"
+        );
+        tl.segments[3].on_screen_text.clear();
         let first: Vec<_> = extras(&tl)
             .into_iter()
             .filter(|e| matches!(e, Extra::Screen(..)))
-            .take(4)
+            .take(6)
             .collect();
         let mut got: Vec<(usize, usize)> = first
             .iter()
@@ -1131,7 +1150,7 @@ mod tests {
             })
             .collect();
         got.sort();
-        assert_eq!(got, vec![(0, 0), (0, 1), (2, 0), (2, 1)]);
+        assert_eq!(got, vec![(0, 0), (0, 1), (0, 2), (2, 0), (2, 1), (2, 2)]);
     }
 
     /// Timeline uji dengan bidang Fase 3: kalimat kamera tiap segmen dan
