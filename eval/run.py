@@ -17,6 +17,7 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--modes", default="fixed,adaptive")
     ap.add_argument("--whisper", default="", help="model ggml; kosong = tanpa transkrip")
+    ap.add_argument("--ocr", default="ppocr", choices=["ppocr", "ocrs"], help="mesin OCR")
     a = ap.parse_args()
     man = json.load(open(os.path.join(HERE, "manifest.json")))
     only = set(x for x in a.only.split(",") if x)
@@ -33,7 +34,9 @@ def main():
                 cmd += ["--whisper-model", a.whisper]
             if mode == "adaptive":
                 cmd += ["--vad-model", f"{m}/silero_vad.onnx", "--face-model", f"{m}/version-RFB-320.onnx",
-                        "--ocr-det-model", f"{m}/text-detection.onnx", "--ocr-rec-model", f"{m}/text-recognition.onnx",
+                        *(["--ocr-engine", "ppocr", "--ocr-det-model", f"{m}/ch_PP-OCRv3_det_infer.onnx",
+                           "--ocr-rec-model", f"{m}/ch_PP-OCRv3_rec_infer.onnx"] if a.ocr == "ppocr" else
+                          ["--ocr-det-model", f"{m}/text-detection.onnx", "--ocr-rec-model", f"{m}/text-recognition.onnx"]),
                         "--speaker-model", f"{m}/wespeaker_en_voxceleb_CAM++.onnx"]
                 if a.ort:
                     cmd += ["--onnxruntime", a.ort]

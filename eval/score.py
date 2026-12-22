@@ -9,7 +9,7 @@ import argparse, difflib, json, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOL = {"hard": 0.3, "gradual": 1.0}
-MOVING_WORDS = ("geser", "tilt", "zoom", "putar", "goyang", "gulir")
+MOVING_WORDS = ("geser", "tilt", "zoom", "putar", "goyang", "gulir", "bergerak")
 
 def norm(s):
     return re.sub(r"[^0-9a-z]+", " ", s.lower()).strip()
