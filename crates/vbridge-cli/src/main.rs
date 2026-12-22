@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod client;
+
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use vbridge_core::diarize::SpeakerEmbedder;
@@ -132,6 +134,27 @@ enum Command {
         #[arg(long)]
         whisper_cpu: bool,
     },
+    /// Kirim payload hasil `pack` ke API model dengan kunci Anda sendiri
+    /// (ANTHROPIC_API_KEY, atau GEMINI_API_KEY untuk gemini) dan cetak jawabannya.
+    Send {
+        /// File payload JSON.
+        payload: PathBuf,
+        /// claude atau gemini.
+        #[arg(long, default_value_t = vbridge_core::pack::Target::Claude)]
+        target: vbridge_core::pack::Target,
+        /// Model (wajib untuk gemini; untuk claude diambil dari payload).
+        #[arg(long)]
+        model: Option<String>,
+        /// Alamat API lain (misalnya proxy perusahaan atau server uji).
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Batas waktu dalam detik.
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+        /// Simpan jawaban mentah (JSON) ke file ini.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Susun badan permintaan Claude Messages API dari folder hasil `analyze`.
     Pack {
         /// Folder yang berisi timeline.json.
@@ -160,6 +183,19 @@ enum Command {
         /// Matikan anggaran bawaan; gambar di atas --max-images dibuang merata (Fase 1).
         #[arg(long)]
         no_budget: bool,
+        /// Model tujuan: claude (Messages API) atau gemini (generateContent).
+        #[arg(long, default_value_t = vbridge_core::pack::Target::Claude)]
+        target: vbridge_core::pack::Target,
+        /// Gemini saja: kirim video langsung lewat URI ini (misalnya hasil
+        /// unggah Files API) ditambah teks timeline, tanpa frame.
+        #[arg(long)]
+        video_uri: Option<String>,
+        /// Jenis file untuk --video-uri.
+        #[arg(long, default_value = "video/mp4", requires = "video_uri")]
+        video_mime: String,
+        /// Gemini dengan --video-uri: resolusi video rendah (sekitar 66 token per detik).
+        #[arg(long, requires = "video_uri")]
+        low_res: bool,
         /// File JSON keluaran.
         #[arg(short, long)]
         out: PathBuf,
@@ -518,6 +554,10 @@ fn run(cli: Cli) -> Result<()> {
             max_tokens,
             budget,
             no_budget,
+            target,
+            video_uri,
+            video_mime,
+            low_res,
             out,
         } => {
             let path = dir.join("timeline.json");
@@ -537,8 +577,11 @@ fn run(cli: Cli) -> Result<()> {
                 prompt,
                 max_tokens,
                 max_images,
-                target: vbridge_core::pack::Target::Claude,
+                target,
             };
+            if video_uri.is_some() && target != vbridge_core::pack::Target::Gemini {
+                bail!("--video-uri hanya untuk --target gemini");
+            }
             // Timeline adaptive (ada profil) mendapat anggaran bawaan setara Fase 1;
             // timeline Fase 1 tetap dikemas seperti dulu.
             let adaptive = timeline.segments.iter().any(|s| s.profile.is_some());
@@ -552,9 +595,18 @@ fn run(cli: Cli) -> Result<()> {
                 ),
                 None => (None, ""),
             };
-            let (body, stats) = match budget {
-                Some(b) => build_claude_request_budget(&timeline, &dir, &opts, b)?,
-                None => build_claude_request(&timeline, &dir, &opts)?,
+            let (body, stats) = match (&video_uri, budget) {
+                (Some(uri), _) => vbridge_core::pack::build_gemini_video_request(
+                    &timeline,
+                    &opts,
+                    &vbridge_core::pack::VideoRef {
+                        uri: uri.clone(),
+                        mime_type: video_mime,
+                    },
+                    low_res,
+                )?,
+                (None, Some(b)) => build_claude_request_budget(&timeline, &dir, &opts, b)?,
+                (None, None) => build_claude_request(&timeline, &dir, &opts)?,
             };
             let bytes = serde_json::to_vec(&body)?;
             std::fs::write(&out, &bytes)
@@ -587,9 +639,53 @@ fn run(cli: Cli) -> Result<()> {
                 bytes.len() as f64 / 1_000_000.0,
                 out.display()
             );
+            if target == vbridge_core::pack::Target::Gemini {
+                println!(
+                    "Kirim ke: {}/v1beta/models/{}:generateContent (vbridge send --target gemini)",
+                    client::GEMINI_ENDPOINT,
+                    opts.model
+                );
+            }
+        }
+        Command::Send {
+            payload,
+            target,
+            model,
+            endpoint,
+            timeout,
+            out,
+        } => {
+            let bytes = std::fs::read(&payload)
+                .with_context(|| format!("gagal membaca {}", payload.display()))?;
+            let c = client::Client::from_env(
+                target,
+                model,
+                endpoint,
+                std::time::Duration::from_secs(timeout),
+            )?;
+            let (answer, raw) = c.send(&bytes)?;
+            if let Some(out) = out {
+                std::fs::write(&out, serde_json::to_vec_pretty(&raw)?)
+                    .with_context(|| format!("gagal menulis {}", out.display()))?;
+            }
+            print_answer(&answer);
         }
     }
     Ok(())
+}
+
+fn print_answer(a: &vbridge_core::answer::Answer) {
+    println!("{}", a.text.trim_end());
+    let n = |v: Option<u64>| v.map_or("?".to_string(), |v| v.to_string());
+    eprintln!(
+        "({} token masuk, {} token keluar{})",
+        n(a.input_tokens),
+        n(a.output_tokens),
+        a.stop_reason
+            .as_deref()
+            .map(|r| format!(", berhenti: {r}"))
+            .unwrap_or_default()
+    );
 }
 
 fn main() -> ExitCode {

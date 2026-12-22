@@ -598,3 +598,240 @@ fn unknown_hwaccel_and_onnx_device_are_rejected() {
         assert!(e.contains(args[1]), "{e}");
     }
 }
+
+/// Server HTTP palsu: menjawab `responses` berurutan (status, badan JSON),
+/// satu per koneksi, dan mengembalikan permintaan yang diterima (baris awal,
+/// header huruf kecil, badan).
+pub struct FakeApi {
+    pub url: String,
+    handle: std::thread::JoinHandle<Vec<(String, Vec<(String, String)>, Vec<u8>)>>,
+}
+
+impl FakeApi {
+    pub fn start(responses: Vec<(u16, String)>) -> Self {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            for (status, body) in responses {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut headers = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let line = line.trim_end();
+                    if line.is_empty() {
+                        break;
+                    }
+                    let (k, v) = line.split_once(':').unwrap();
+                    headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+                }
+                let len: usize = headers
+                    .iter()
+                    .find(|(k, _)| k == "content-length")
+                    .map(|(_, v)| v.parse().unwrap())
+                    .unwrap_or(0);
+                let mut buf = vec![0u8; len];
+                reader.read_exact(&mut buf).unwrap();
+                let mut stream = stream;
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                got.push((first.trim_end().to_string(), headers, buf));
+            }
+            got
+        });
+        Self { url, handle }
+    }
+
+    pub fn requests(self) -> Vec<(String, Vec<(String, String)>, Vec<u8>)> {
+        self.handle.join().unwrap()
+    }
+}
+
+fn header<'a>(h: &'a [(String, String)], k: &str) -> Option<&'a str> {
+    h.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
+}
+
+fn no_proxy(cmd: &mut Command) -> &mut Command {
+    for k in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        cmd.env_remove(k);
+    }
+    cmd
+}
+
+#[test]
+fn pack_for_gemini_writes_generate_content_body() {
+    let out = tempfile::tempdir().unwrap();
+    analyze_stdout("three_scenes.mp4", out.path(), &["--no-cache"], &[]);
+    let payload = out.path().join("gemini.json");
+    let p = vbridge()
+        .arg("pack")
+        .arg(out.path())
+        .args(["--target", "gemini", "--model", "gemini-uji", "-o"])
+        .arg(&payload)
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&p.get_output().stdout).to_string();
+    assert!(
+        stdout.contains("models/gemini-uji:generateContent"),
+        "{stdout}"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&payload).unwrap()).unwrap();
+    assert!(
+        body["contents"][0]["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p.get("inline_data").is_some())
+    );
+
+    // Video langsung: file_data, tanpa gambar.
+    let p = vbridge()
+        .arg("pack")
+        .arg(out.path())
+        .args([
+            "--target",
+            "gemini",
+            "--model",
+            "g",
+            "--video-uri",
+            "https://contoh/files/1",
+            "--low-res",
+            "-o",
+        ])
+        .arg(&payload)
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&p.get_output().stdout).to_string();
+    assert!(stdout.contains("0 gambar"), "{stdout}");
+    let body: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&payload).unwrap()).unwrap();
+    assert_eq!(
+        body["contents"][0]["parts"][0]["file_data"]["file_uri"],
+        "https://contoh/files/1"
+    );
+    assert_eq!(
+        body["contents"][0]["parts"][0]["file_data"]["mime_type"],
+        "video/mp4"
+    );
+    assert_eq!(
+        body["generationConfig"]["mediaResolution"],
+        "MEDIA_RESOLUTION_LOW"
+    );
+}
+
+#[test]
+fn video_uri_needs_gemini_target() {
+    let out = tempfile::tempdir().unwrap();
+    analyze_stdout("three_scenes.mp4", out.path(), &["--no-cache"], &[]);
+    vbridge()
+        .arg("pack")
+        .arg(out.path())
+        .args(["--model", "m", "--video-uri", "https://x/1", "-o"])
+        .arg(out.path().join("p.json"))
+        .assert()
+        .failure();
+}
+
+#[test]
+fn send_posts_claude_payload_and_prints_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = dir.path().join("p.json");
+    std::fs::write(&payload, r#"{"model":"m","max_tokens":10,"messages":[]}"#).unwrap();
+    let api = FakeApi::start(vec![(
+        200,
+        r#"{"type":"message","content":[{"type":"text","text":"Jawaban uji"}],"stop_reason":"end_turn","usage":{"input_tokens":7,"output_tokens":2}}"#.into(),
+    )]);
+    let answer = dir.path().join("a.json");
+    let a = no_proxy(&mut vbridge())
+        .env("ANTHROPIC_API_KEY", "kunci-uji")
+        .arg("send")
+        .arg(&payload)
+        .args(["--endpoint", &api.url, "--out"])
+        .arg(&answer)
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&a.get_output().stdout).to_string();
+    assert_eq!(stdout.trim(), "Jawaban uji");
+    let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
+    assert!(stderr.contains("7 token masuk"), "{stderr}");
+    let reqs = api.requests();
+    let (first, headers, body) = &reqs[0];
+    assert_eq!(first, "POST /v1/messages HTTP/1.1");
+    assert_eq!(header(headers, "x-api-key"), Some("kunci-uji"));
+    assert_eq!(header(headers, "anthropic-version"), Some("2023-06-01"));
+    assert_eq!(body.as_slice(), std::fs::read(&payload).unwrap().as_slice());
+    assert!(
+        std::fs::read_to_string(&answer)
+            .unwrap()
+            .contains("Jawaban uji")
+    );
+}
+
+#[test]
+fn send_gemini_uses_model_in_the_url_and_reports_api_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = dir.path().join("p.json");
+    std::fs::write(&payload, r#"{"contents":[]}"#).unwrap();
+    let api = FakeApi::start(vec![(
+        400,
+        r#"{"error":{"code":400,"message":"Request payload size exceeds the limit","status":"INVALID_ARGUMENT"}}"#.into(),
+    )]);
+    let a = no_proxy(&mut vbridge())
+        .env("GEMINI_API_KEY", "g-kunci")
+        .arg("send")
+        .arg(&payload)
+        .args([
+            "--target",
+            "gemini",
+            "--model",
+            "gemini-uji",
+            "--endpoint",
+            &api.url,
+        ])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("INVALID_ARGUMENT") && stderr.contains("payload size"),
+        "{stderr}"
+    );
+    let reqs = api.requests();
+    assert_eq!(
+        reqs[0].0,
+        "POST /v1beta/models/gemini-uji:generateContent HTTP/1.1"
+    );
+    assert_eq!(header(&reqs[0].1, "x-goog-api-key"), Some("g-kunci"));
+}
+
+#[test]
+fn send_without_api_key_says_which_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = dir.path().join("p.json");
+    std::fs::write(&payload, "{}").unwrap();
+    let a = vbridge()
+        .env_remove("ANTHROPIC_API_KEY")
+        .arg("send")
+        .arg(&payload)
+        .args(["--endpoint", "http://127.0.0.1:9"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
+    assert!(stderr.contains("ANTHROPIC_API_KEY"), "{stderr}");
+}
