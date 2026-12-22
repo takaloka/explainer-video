@@ -226,24 +226,28 @@ fn extras(tl: &Timeline) -> Vec<Extra> {
             out.push(Extra::Notes(i));
         }
     }
-    let lines: Vec<(usize, usize, f64)> = tl
-        .segments
-        .iter()
-        .enumerate()
-        .flat_map(|(i, s)| {
-            s.on_screen_text
-                .iter()
-                .enumerate()
-                .map(move |(k, t)| (i, k, t.t_s))
-        })
-        .collect();
+    // Baris teks layar per frame (segmen, waktu), dalam urutan bacanya.
+    let mut frames: Vec<(usize, f64, Vec<usize>)> = Vec::new();
+    for (i, s) in tl.segments.iter().enumerate() {
+        for (k, t) in s.on_screen_text.iter().enumerate() {
+            match frames.last_mut() {
+                Some(f) if f.0 == i && f.1 == t.t_s => f.2.push(k),
+                _ => frames.push((i, t.t_s, vec![k])),
+            }
+        }
+    }
+    // Frame tersebar merata dalam waktu; dari tiap frame baris teratas dulu,
+    // lalu baris kedua, dan seterusnya.
     let spread =
-        crate::budget::priority_order(&lines.iter().map(|l| (l.2, 0u8)).collect::<Vec<_>>());
-    out.extend(
-        spread
-            .into_iter()
-            .map(|j| Extra::Screen(lines[j].0, lines[j].1)),
-    );
+        crate::budget::priority_order(&frames.iter().map(|f| (f.1, 0u8)).collect::<Vec<_>>());
+    let depth = frames.iter().map(|f| f.2.len()).max().unwrap_or(0);
+    for rank in 0..depth {
+        for &j in &spread {
+            if let Some(&k) = frames[j].2.get(rank) {
+                out.push(Extra::Screen(frames[j].0, k));
+            }
+        }
+    }
     out
 }
 
@@ -1097,6 +1101,37 @@ mod tests {
         );
         let h1 = t.iter().find(|x| x.contains("segmen 1")).unwrap();
         assert!(h1.ends_with("\nPembicara: S2, S1"), "{h1}");
+    }
+
+    #[test]
+    fn screen_lines_are_taken_top_down_from_every_frame() {
+        // Terminal asli: puluhan baris terbaca di frame yang sama. Baris atas
+        // tiap frame (perintah lalu keluarannya) masuk lebih dulu, bukan
+        // baris yang tersebar acak di dalam satu frame.
+        use crate::timeline::ScreenText;
+        let dir = tempfile::tempdir().unwrap();
+        let mut tl = budget_timeline(dir.path(), 512, 288, Profile::ScreenRecording);
+        let line = |t: f64, k: usize| ScreenText {
+            t_s: t,
+            text: format!("baris {t} {k}"),
+            bbox: [0, 0, 1, 1],
+        };
+        tl.segments[0].on_screen_text = (0..10).map(|k| line(0.5, k)).collect();
+        tl.segments[2].on_screen_text = (0..10).map(|k| line(4.5, k)).collect();
+        let first: Vec<_> = extras(&tl)
+            .into_iter()
+            .filter(|e| matches!(e, Extra::Screen(..)))
+            .take(4)
+            .collect();
+        let mut got: Vec<(usize, usize)> = first
+            .iter()
+            .map(|e| match e {
+                Extra::Screen(i, k) => (*i, *k),
+                _ => unreachable!(),
+            })
+            .collect();
+        got.sort();
+        assert_eq!(got, vec![(0, 0), (0, 1), (2, 0), (2, 1)]);
     }
 
     /// Timeline uji dengan bidang Fase 3: kalimat kamera tiap segmen dan
