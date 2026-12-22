@@ -487,7 +487,14 @@ pub fn phase1_equivalent_budget(timeline: &Timeline, opts: &PackOptions) -> u64 
     let text = text_tokens(timeline, opts, false, &none).unwrap_or(0);
     let m = &timeline.media;
     let (w, h) = crate::frames::target_dims(m.width, m.height, crate::frames::DEFAULT_LONG_SIDE);
-    let images = estimate_image_tokens(w, h) * timeline.segments.len() as u64;
+    // Segmen yang dibuka dissolve tidak ada di Fase 1 (yang hanya memakai scdet).
+    let phase1_segments = timeline
+        .segments
+        .iter()
+        .filter(|s| s.transition.is_none())
+        .count()
+        .max(1);
+    let images = estimate_image_tokens(w, h) * phase1_segments as u64;
     let phase1 = ((text + images) as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64;
     let items = frame_items(timeline);
     let floor = floor_frame_cost(&items, &frame_order(&items), opts.max_images);
@@ -749,6 +756,19 @@ mod tests {
         assert_eq!(stats.images_downscaled, 4);
         assert_eq!(stats.image_tokens_est, 4 * 209);
         assert_eq!(image_dims(&body), vec![(512, 288); 4]);
+    }
+
+    #[test]
+    fn segments_after_a_dissolve_do_not_raise_the_default_budget() {
+        // Fase 1 tidak mendeteksi dissolve, jadi segmen yang dibuka dissolve
+        // tidak ada di payload Fase 1 dan tidak menambah anggaran setaranya.
+        let dir = tempfile::tempdir().unwrap();
+        let mut tl = budget_timeline(dir.path(), 768, 432, Profile::Cinematic);
+        let (_, old) = build_claude_request(&tl, dir.path(), &opts(0)).unwrap();
+        tl.segments[1].transition = Some("dissolve".into());
+        tl.segments[3].transition = Some("dissolve".into());
+        let want = budget_for(old.text_tokens_est + 2 * 448);
+        assert_eq!(phase1_equivalent_budget(&tl, &opts(100)), want);
     }
 
     #[test]

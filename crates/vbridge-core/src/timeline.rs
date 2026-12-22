@@ -103,6 +103,9 @@ pub struct Segment {
     #[serde(serialize_with = "ser::r3")]
     pub end_s: f64,
     pub shot_id: u32,
+    /// Peralihan dari shot sebelumnya bila bukan potongan keras: `dissolve`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<String>,
     /// Profil shot-nya (mode adaptive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<Profile>,

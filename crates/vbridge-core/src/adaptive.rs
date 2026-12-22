@@ -48,6 +48,8 @@ struct AudioOut {
 /// Hasil jalur visual.
 struct VisualOut {
     shots: Vec<Shot>,
+    /// Batas shot yang berasal dari dissolve, bukan scdet.
+    gradual: Vec<f64>,
     stats: Vec<FrameStat>,
     faces: Vec<Option<FaceStats>>,
 }
@@ -192,6 +194,11 @@ pub(crate) fn run(
                     start_s: win.start_s,
                     end_s: win.end_s,
                     shot_id: win.shot_id,
+                    transition: visual
+                        .gradual
+                        .iter()
+                        .any(|g| (g - win.start_s).abs() < 1e-9)
+                        .then(|| "dissolve".to_string()),
                     profile: Some(profiles[si]),
                     features: Some(SegmentFeatures {
                         motion: f.visual.motion,
@@ -320,8 +327,9 @@ fn visual_path(
         .filter(|f| f.dissolve > 0.0)
         .map(|f| (f.t_s, f.dissolve))
         .collect();
-    let cuts = crate::shots::add_gradual(&cuts, &gradual);
-    let shots = shots_from_cuts(&cuts, info.duration_s);
+    let all = crate::shots::add_gradual(&cuts, &gradual);
+    let gradual: Vec<f64> = all.iter().copied().filter(|c| !cuts.contains(c)).collect();
+    let shots = shots_from_cuts(&all, info.duration_s);
     let last_ok = (info.video_end_s - LAST_FRAME_MARGIN_S).max(0.0);
     let faces = shots
         .iter()
@@ -348,6 +356,7 @@ fn visual_path(
         .collect::<Result<Vec<_>>>()?;
     Ok(VisualOut {
         shots,
+        gradual,
         stats,
         faces,
     })

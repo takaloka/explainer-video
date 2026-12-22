@@ -240,6 +240,7 @@ fn analyze_fixed(
             start_s: w.start_s,
             end_s: w.end_s,
             shot_id: w.shot_id,
+            transition: None,
             profile: None,
             features: None,
             camera: None,
