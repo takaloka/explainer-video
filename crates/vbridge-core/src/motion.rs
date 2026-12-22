@@ -32,6 +32,8 @@ pub struct GlobalMotion {
     /// Porsi blok bertekstur yang tercocokkan dan ikut model, 0..1
     /// (0 = tidak bisa diukur, misalnya frame rata).
     pub valid: f32,
+    /// Porsi blok bertekstur (bersudut) yang tidak berubah di tempatnya, 0..1.
+    pub still: f32,
     pub local: Option<LocalMotion>,
 }
 
@@ -43,6 +45,7 @@ impl Default for GlobalMotion {
             scale: 1.0,
             rot: 0.0,
             valid: 0.0,
+            still: 0.0,
             local: None,
         }
     }
@@ -170,6 +173,7 @@ pub fn estimate(prev: &[u8], cur: &[u8], w: usize, h: usize) -> GlobalMotion {
         } else {
             n_in as f32 / vecs.len() as f32
         },
+        still,
         local,
     }
 }

@@ -162,6 +162,11 @@ fn magnitude(l: Label, r: [f32; 4]) -> f32 {
     }
 }
 
+/// Run gerak kamera dengan median porsi blok bertekstur yang diam setinggi ini
+/// dianggap diam. Kamera yang bergerak pada video asli: 0 sampai 0,01; kamera
+/// diam berlatar polos yang kepalanya bergerak: per pasang 0 sampai 0,6.
+pub const RUN_STILL_SHARE: f32 = 0.03;
+
 /// Pasang frame sedekat ini ke pusat dissolve tidak dipakai: frame campuran
 /// dua shot terbaca zoom atau geser palsu.
 pub const TRANSITION_MARGIN_S: f64 = 1.0;
@@ -224,16 +229,36 @@ pub fn describe(
     }
 
     // Run label berurutan: (label, jumlah pasang, jumlah besaran).
-    let mut runs: Vec<(Label, usize, f32)> = Vec::new();
-    for r in &sm {
+    let mut labelled: Vec<(Label, usize, f32, Vec<f32>)> = Vec::new();
+    for (r, k) in sm.iter().zip(&known) {
         let l = label(*r);
         let mag = magnitude(l, *r);
-        match runs.last_mut() {
+        match labelled.last_mut() {
             Some(last) if last.0 == l => {
                 last.1 += 1;
                 last.2 += mag;
+                last.3.push(k.m.still);
             }
-            _ => runs.push((l, 1, mag)),
+            _ => labelled.push((l, 1, mag, vec![k.m.still])),
+        }
+    }
+    // Run gerak yang mediannya masih punya blok bertekstur diam: kamera diam,
+    // yang bergerak objek (kepala, mobil) di depan latar polos.
+    let mut runs: Vec<(Label, usize, f32)> = Vec::new();
+    for (l, n, mag, mut st) in labelled {
+        st.sort_by(|a, b| a.total_cmp(b));
+        let l = if l != Label::Static && st[st.len() / 2] >= RUN_STILL_SHARE {
+            Label::Static
+        } else {
+            l
+        };
+        let mag = if l == Label::Static { 0.0 } else { mag };
+        match runs.last_mut() {
+            Some(last) if last.0 == l => {
+                last.1 += n;
+                last.2 += mag;
+            }
+            _ => runs.push((l, n, mag)),
         }
     }
     // Gabung run pendek ke tetangga yang lebih panjang, terpendek dulu.
@@ -340,6 +365,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn move_run_with_some_unchanged_blocks_is_static() {
+        // Kamera diam berlatar polos (dua wajah asli): kepala yang bergerak
+        // terbaca zoom out pelan, tetapi sebagian blok bertekstur tetap diam.
+        let s = seq(0.0, 16, |_| GlobalMotion {
+            still: 0.05,
+            ..m(0.0, 0.0, 0.995)
+        });
+        assert_eq!(cam(&s, 0.0, 4.0).as_deref(), Some("statis"));
+        // Kamera yang benar-benar zoom: tidak ada blok yang diam.
+        let s = seq(0.0, 16, |_| m(0.0, 0.0, 0.995));
+        assert_eq!(cam(&s, 0.0, 4.0).as_deref(), Some("zoom out pelan"));
+    }
+
+    #[test]
     fn pairs_inside_a_dissolve_are_dropped() {
         // Campuran dua shot terbaca zoom palsu (Big Buck Bunny asli).
         let s: Vec<MotionSample> = (0..41)
@@ -370,6 +409,7 @@ mod tests {
             scale,
             rot: 0.0,
             valid: 0.8,
+            still: 0.0,
             local: None,
         }
     }
