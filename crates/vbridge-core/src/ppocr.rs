@@ -16,6 +16,9 @@ pub const REC_HEIGHT: u32 = 48;
 pub const REC_MIN_WIDTH: u32 = 320;
 /// Skor rata-rata huruf minimal agar baris dipakai.
 pub const REC_MIN_SCORE: f32 = 0.5;
+/// Baris yang miring lebih dari ini (radian, ±3°) dipotong miring lalu
+/// diluruskan sebelum dikenali; sisanya dipotong tegak lurus.
+pub const REC_ROTATE_MIN: f32 = 0.05;
 
 /// Kotak teks dalam piksel peta peluang.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,6 +28,13 @@ pub struct DetBox {
     pub x1: f32,
     pub y1: f32,
     pub score: f32,
+    /// Persegi panjang miring yang diperluas: titik tengah, panjang, tebal
+    /// dan sudut (radian, arah panjangnya terhadap sumbu x).
+    pub cx: f32,
+    pub cy: f32,
+    pub len: f32,
+    pub thick: f32,
+    pub angle: f32,
 }
 
 /// Ukuran masukan detektor: sisi pendek minimal [`DET_MIN_SIDE`], kelipatan 32.
@@ -66,9 +76,13 @@ pub fn boxes_from_prob(prob: &[f32], w: usize, h: usize) -> Vec<DetBox> {
         seen[start] = true;
         stack.push(start);
         let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+        let mut pixels: Vec<usize> = Vec::new();
         while let Some(i) = stack.pop() {
             let (x, y) = (i % w, i / w);
             (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            if bin[i] {
+                pixels.push(i);
+            }
             for dy in -1i64..=1 {
                 for dx in -1i64..=1 {
                     let (nx, ny) = (x as i64 + dx, y as i64 + dy);
@@ -84,24 +98,30 @@ pub fn boxes_from_prob(prob: &[f32], w: usize, h: usize) -> Vec<DetBox> {
             }
         }
         let (bw, bh) = ((x1 - x0) as f32, (y1 - y0) as f32);
-        if bw.min(bh) < DET_MIN_SIZE {
+        if bw.min(bh) < DET_MIN_SIZE || pixels.is_empty() {
             continue;
         }
-        let mut sum = 0.0f32;
-        for y in y0..=y1 {
-            sum += prob[y * w + x0..=y * w + x1].iter().sum::<f32>();
-        }
-        let score = sum / ((x1 - x0 + 1) * (y1 - y0 + 1)) as f32;
+        // Skor: rata-rata peluang piksel teksnya sendiri, bukan kotak tegak
+        // lurus (baris miring akan kalah oleh latar di kotaknya).
+        let score = pixels.iter().map(|&i| prob[i]).sum::<f32>() / pixels.len() as f32;
         if score < DET_BOX_THRESH {
             continue;
         }
+        let rect = oriented_rect(&pixels, w);
         let d = bw * bh * DET_UNCLIP / (2.0 * (bw + bh));
+        let (len0, thick0) = (rect.2, rect.3);
+        let dr = len0 * thick0 * DET_UNCLIP / (2.0 * (len0 + thick0));
         let b = DetBox {
             x0: (x0 as f32 - d).max(0.0),
             y0: (y0 as f32 - d).max(0.0),
             x1: (x1 as f32 + d).min(w as f32),
             y1: (y1 as f32 + d).min(h as f32),
             score,
+            cx: rect.0,
+            cy: rect.1,
+            len: len0 + 2.0 * dr,
+            thick: thick0 + 2.0 * dr,
+            angle: rect.4,
         };
         if (b.x1 - b.x0).min(b.y1 - b.y0) < DET_MIN_SIZE + 2.0 {
             continue;
@@ -109,6 +129,78 @@ pub fn boxes_from_prob(prob: &[f32], w: usize, h: usize) -> Vec<DetBox> {
         out.push(b);
     }
     out
+}
+
+/// Persegi panjang miring sekecil-kecilnya (lewat momen kedua) di sekitar
+/// piksel `pixels` (indeks pada peta selebar `w`): `(cx, cy, panjang, tebal,
+/// sudut)`, panjang searah sumbu utama.
+fn oriented_rect(pixels: &[usize], w: usize) -> (f32, f32, f32, f32, f32) {
+    let n = pixels.len() as f32;
+    let pts = || pixels.iter().map(|&i| ((i % w) as f32, (i / w) as f32));
+    let (mx, my) = pts().fold((0.0, 0.0), |a, p| (a.0 + p.0 / n, a.1 + p.1 / n));
+    let (mut sxx, mut syy, mut sxy) = (0.0f32, 0.0f32, 0.0f32);
+    for (x, y) in pts() {
+        sxx += (x - mx) * (x - mx);
+        syy += (y - my) * (y - my);
+        sxy += (x - mx) * (y - my);
+    }
+    let angle = 0.5 * (2.0 * sxy).atan2(sxx - syy);
+    let (c, s) = (angle.cos(), angle.sin());
+    let (mut umin, mut umax, mut vmin, mut vmax) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for (x, y) in pts() {
+        let (u, v) = ((x - mx) * c + (y - my) * s, -(x - mx) * s + (y - my) * c);
+        (umin, umax, vmin, vmax) = (umin.min(u), umax.max(u), vmin.min(v), vmax.max(v));
+    }
+    let (uc, vc) = ((umin + umax) / 2.0, (vmin + vmax) / 2.0);
+    (
+        mx + uc * c - vc * s + 0.5,
+        my + uc * s + vc * c + 0.5,
+        umax - umin + 1.0,
+        vmax - vmin + 1.0,
+        angle,
+    )
+}
+
+/// Potong persegi panjang miring (pusat `cx, cy`, ukuran `len`×`thick`,
+/// sudut `angle`) dari `rgb` menjadi gambar tegak, sampel bilinear.
+pub fn rotated_crop(
+    rgb: &image::RgbImage,
+    cx: f32,
+    cy: f32,
+    len: f32,
+    thick: f32,
+    angle: f32,
+) -> image::RgbImage {
+    let (ow, oh) = ((len.round() as u32).max(1), (thick.round() as u32).max(1));
+    let (iw, ih) = rgb.dimensions();
+    let (c, s) = (angle.cos(), angle.sin());
+    let px = |x: i64, y: i64| {
+        let x = x.clamp(0, i64::from(iw) - 1) as u32;
+        let y = y.clamp(0, i64::from(ih) - 1) as u32;
+        rgb.get_pixel(x, y).0
+    };
+    image::RgbImage::from_fn(ow, oh, |u, v| {
+        let du = u as f32 + 0.5 - ow as f32 / 2.0;
+        let dv = v as f32 + 0.5 - oh as f32 / 2.0;
+        let x = cx + du * c - dv * s - 0.5;
+        let y = cy + du * s + dv * c - 0.5;
+        let (fx, fy) = (x.floor(), y.floor());
+        let (ax, ay) = (x - fx, y - fy);
+        let (x0, y0) = (fx as i64, fy as i64);
+        let (p00, p10, p01, p11) = (
+            px(x0, y0),
+            px(x0 + 1, y0),
+            px(x0, y0 + 1),
+            px(x0 + 1, y0 + 1),
+        );
+        let mut out = [0u8; 3];
+        for k in 0..3 {
+            let top = f32::from(p00[k]) * (1.0 - ax) + f32::from(p10[k]) * ax;
+            let bot = f32::from(p01[k]) * (1.0 - ax) + f32::from(p11[k]) * ax;
+            out[k] = (top * (1.0 - ay) + bot * ay).round().clamp(0.0, 255.0) as u8;
+        }
+        image::Rgb(out)
+    })
 }
 
 /// Kamus pengenal dari metadata model (`character`, satu huruf per baris),
@@ -273,11 +365,33 @@ mod reader {
                 let x1 = ((b.x1 * sx).ceil() as u32).clamp(x0 + 1, w);
                 let y1 = ((b.y1 * sy).ceil() as u32).clamp(y0 + 1, h);
                 let (cw, ch) = (x1 - x0, y1 - y0);
-                // Teks tegak (sisi tinggi 1,5 kali lebar) tidak dibaca.
-                if cw < 4 || ch < 4 || ch as f32 >= 1.5 * cw as f32 {
-                    continue;
-                }
-                let crop = image::imageops::crop_imm(rgb, x0, y0, cw, ch).to_image();
+                let tilted = b.angle.abs() > REC_ROTATE_MIN;
+                let crop = if tilted {
+                    // Teks tegak (lebih dari 45°) tidak dibaca.
+                    if b.angle.abs() > std::f32::consts::FRAC_PI_4 {
+                        continue;
+                    }
+                    let (c, s) = (b.angle.cos(), b.angle.sin());
+                    let len = b.len * (c * sx).hypot(s * sy);
+                    let thick = b.thick * (s * sx).hypot(c * sy);
+                    if len < 4.0 || thick < 4.0 {
+                        continue;
+                    }
+                    rotated_crop(
+                        rgb,
+                        b.cx * sx,
+                        b.cy * sy,
+                        len,
+                        thick,
+                        (s * sy).atan2(c * sx),
+                    )
+                } else {
+                    // Teks tegak (sisi tinggi 1,5 kali lebar) tidak dibaca.
+                    if cw < 4 || ch < 4 || ch as f32 >= 1.5 * cw as f32 {
+                        continue;
+                    }
+                    image::imageops::crop_imm(rgb, x0, y0, cw, ch).to_image()
+                };
                 let (text, score) = self.recognize(&crop)?;
                 let text = text.trim().to_string();
                 if score >= REC_MIN_SCORE && !text.is_empty() {
@@ -327,6 +441,57 @@ mod tests {
         );
         assert!(b.x1 < 20.0 && b.y1 < 12.0, "{b:?}");
         assert!(b.score > 0.6, "{b:?}");
+    }
+
+    /// Peta peluang dengan pita miring: y = y0 + slope * x, tebal 4 px.
+    fn tilted_strip(w: usize, h: usize, x0: usize, x1: usize, y0: f32, slope: f32) -> Vec<f32> {
+        let mut p = vec![0f32; w * h];
+        for x in x0..x1 {
+            let yc = y0 + slope * x as f32;
+            for y in 0..h {
+                if (y as f32 - yc).abs() < 2.0 {
+                    p[y * w + x] = 0.9;
+                }
+            }
+        }
+        p
+    }
+
+    #[test]
+    fn tilted_text_line_is_kept_with_its_angle() {
+        // video-uji-1 asli: teks miring ±6°; kotak tegak lurusnya
+        // kebanyakan latar, jadi skor rata-ratanya dulu di bawah ambang.
+        let (w, h) = (120usize, 40usize);
+        let p = tilted_strip(w, h, 10, 110, 5.0, 0.25);
+        let b = boxes_from_prob(&p, w, h);
+        assert_eq!(b.len(), 1, "{b:?}");
+        let b = b[0];
+        assert!(b.score > 0.8, "{b:?}");
+        let want = 0.25f32.atan();
+        assert!((b.angle - want).abs() < 0.03, "{b:?}");
+        assert!(b.len > 100.0 && b.len < 120.0, "{b:?}");
+        assert!(b.thick > 4.0 && b.thick < 14.0, "{b:?}");
+    }
+
+    #[test]
+    fn rotated_crop_straightens_a_tilted_bar() {
+        let (w, h) = (200u32, 100u32);
+        let angle = 0.2f32;
+        let img = image::RgbImage::from_fn(w, h, |x, y| {
+            // Jarak ke garis lewat (100, 50) bersudut `angle`.
+            let (dx, dy) = (x as f32 - 100.0, y as f32 - 50.0);
+            let d = -dx * angle.sin() + dy * angle.cos();
+            let along = dx * angle.cos() + dy * angle.sin();
+            if d.abs() < 6.0 && along.abs() < 70.0 {
+                image::Rgb([255, 255, 255])
+            } else {
+                image::Rgb([0, 0, 0])
+            }
+        });
+        let c = rotated_crop(&img, 100.0, 50.0, 120.0, 10.0, angle);
+        assert_eq!(c.dimensions(), (120, 10));
+        let bright = c.pixels().filter(|p| p[0] > 200).count();
+        assert!(bright as f32 > 0.9 * 1200.0, "{bright}");
     }
 
     #[test]
