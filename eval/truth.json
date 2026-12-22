@@ -1,808 +1,809 @@
 {
-  "note": "Kunci jawaban dibuat dari frame rapat (1 sampai 10 fps) dan info audio, tanpa melihat keluaran vbridge. Toleransi potongan: keras 0,3 s, bertahap (dissolve, whip) 1,0 s. optional_cuts tidak dihitung benar maupun salah. camera: rentang waktu dengan label static, moving (bergerak, arah apa pun) atau handheld; segmen yang tidak disebut tidak dinilai.",
-  "videos": {
-    "bbb": {
-      "cuts": [
-        [
-          11.875,
-          "hard"
-        ],
-        [
-          15.75,
-          "hard"
-        ],
-        [
-          23.042,
-          "hard"
-        ],
-        [
-          32.0,
-          "gradual"
-        ],
-        [
-          47.708,
-          "hard"
-        ],
-        [
-          56.083,
-          "hard"
-        ]
-      ],
-      "optional_cuts": [
-        0.5
-      ],
-      "profiles": [
-        "cinematic",
-        "music"
-      ],
-      "faces": null,
-      "speech": false,
-      "speakers": null,
-      "camera": [
-        [
-          2.0,
-          11.5,
-          "moving"
-        ],
-        [
-          16.5,
-          22.5,
-          "static"
-        ],
-        [
-          24.0,
-          31.0,
-          "static"
-        ],
-        [
-          48.5,
-          55.5,
-          "static"
-        ]
-      ],
-      "texts": [
-        "THE PEACH OPEN MOVIE PROJECT PRESENTS",
-        "Big Buck BUNNY"
-      ],
-      "questions": [
-        {
-          "id": "bbb-1",
-          "kind": "text",
-          "q": "Teks judul apa yang muncul di video?",
-          "a": "Big Buck Bunny (juga 'The Peach Open Movie Project presents')",
-          "keys": [
-            [
-              "big buck bunny",
-              "buck bunny"
-            ]
-          ]
-        },
-        {
-          "id": "bbb-2",
-          "kind": "content",
-          "q": "Hewan apa yang bertengger di dahan pohon?",
-          "a": "seekor burung",
-          "keys": [
-            [
-              "burung",
-              "bird"
-            ]
-          ]
-        },
-        {
-          "id": "bbb-3",
-          "kind": "content",
-          "q": "Siapa atau apa yang keluar dari lubang di bukit?",
-          "a": "kelinci besar berwarna abu-abu putih",
-          "keys": [
-            [
-              "kelinci",
-              "rabbit",
-              "bunny"
-            ]
-          ]
-        },
-        {
-          "id": "bbb-4",
-          "kind": "motion",
-          "q": "Di shot pembuka (langit dan padang rumput), apakah kamera diam atau bergerak?",
-          "a": "bergerak: turun dari langit ke padang rumput (tilt ke bawah) lalu bergeser pelan",
-          "keys": [
-            [
-              "bergerak",
-              "tilt",
-              "geser",
-              "turun",
-              "pan",
-              "moves",
-              "moving"
-            ]
-          ]
-        }
+ "note": "Kunci jawaban dibuat dari frame rapat (1 sampai 10 fps) dan info audio, tanpa melihat keluaran vbridge. Toleransi potongan: keras 0,3 s, bertahap (dissolve, whip) 1,0 s. optional_cuts tidak dihitung benar maupun salah. camera: rentang waktu dengan label static, moving (bergerak, arah apa pun) atau handheld; segmen yang tidak disebut tidak dinilai.",
+ "videos": {
+  "bbb": {
+   "cuts": [
+    [
+     11.875,
+     "hard"
+    ],
+    [
+     15.75,
+     "hard"
+    ],
+    [
+     23.042,
+     "hard"
+    ],
+    [
+     32.0,
+     "gradual"
+    ],
+    [
+     47.708,
+     "hard"
+    ],
+    [
+     56.083,
+     "hard"
+    ]
+   ],
+   "optional_cuts": [
+    0.5
+   ],
+   "profiles": [
+    "cinematic",
+    "music"
+   ],
+   "faces": null,
+   "speech": false,
+   "speakers": null,
+   "camera": [
+    [
+     2.0,
+     11.5,
+     "moving"
+    ],
+    [
+     16.5,
+     22.5,
+     "static"
+    ],
+    [
+     24.0,
+     31.0,
+     "static"
+    ],
+    [
+     48.5,
+     55.5,
+     "static"
+    ]
+   ],
+   "texts": [
+    "THE PEACH OPEN MOVIE PROJECT PRESENTS",
+    "Big Buck BUNNY"
+   ],
+   "questions": [
+    {
+     "id": "bbb-1",
+     "kind": "text",
+     "q": "Teks judul apa yang muncul di video?",
+     "a": "Big Buck Bunny (juga 'The Peach Open Movie Project presents')",
+     "keys": [
+      [
+       "big buck bunny",
+       "buck bunny"
       ]
+     ]
     },
-    "chrome": {
-      "cuts": [
-        [
-          7.441,
-          "gradual"
-        ],
-        [
-          9.343,
-          "hard"
-        ],
-        [
-          10.544,
-          "hard"
-        ],
-        [
-          13.146,
-          "hard"
-        ],
-        [
-          16.149,
-          "hard"
-        ],
-        [
-          18.7,
-          "gradual"
-        ],
-        [
-          21.188,
-          "hard"
-        ],
-        [
-          22.2,
-          "gradual"
-        ],
-        [
-          26.3,
-          "gradual"
-        ]
-      ],
-      "optional_cuts": [
-        14.45,
-        7.474,
-        10.711
-      ],
-      "profiles": [
-        "motion_graphics",
-        "cinematic",
-        "music",
-        "action"
-      ],
-      "faces": null,
-      "speech": false,
-      "speakers": null,
-      "camera": [],
-      "texts": [
-        "Open a new browser.",
-        "Chrome fast."
-      ],
-      "questions": [
-        {
-          "id": "chrome-1",
-          "kind": "text",
-          "q": "Kalimat apa yang tertulis di layar putih menjelang akhir?",
-          "a": "Open a new browser. Chrome fast.",
-          "keys": [
-            [
-              "new browser"
-            ],
-            [
-              "chrome fast"
-            ]
-          ]
-        },
-        {
-          "id": "chrome-2",
-          "kind": "content",
-          "q": "Benda apa yang dipakai anak laki-laki itu?",
-          "a": "laptop",
-          "keys": [
-            [
-              "laptop",
-              "komputer"
-            ]
-          ]
-        },
-        {
-          "id": "chrome-3",
-          "kind": "content",
-          "q": "Di akhir video, anak itu berbaring di mana?",
-          "a": "di hammock (ayunan jaring) di antara pohon",
-          "keys": [
-            [
-              "hammock",
-              "ayunan",
-              "tempat tidur gantung"
-            ]
-          ]
-        }
+    {
+     "id": "bbb-2",
+     "kind": "content",
+     "q": "Hewan apa yang bertengger di dahan pohon?",
+     "a": "seekor burung",
+     "keys": [
+      [
+       "burung",
+       "bird"
       ]
+     ]
     },
-    "classroom": {
-      "cuts": [],
-      "optional_cuts": [],
-      "profiles": [
-        "cinematic"
-      ],
-      "faces": null,
-      "speech": null,
-      "speakers": null,
-      "camera": [
-        [
-          0.0,
-          32.8,
-          "static"
-        ]
-      ],
-      "texts": [],
-      "questions": [
-        {
-          "id": "classroom-1",
-          "kind": "motion",
-          "q": "Apakah kamera bergerak?",
-          "a": "tidak, kamera diam",
-          "keys": [
-            [
-              "diam",
-              "statis",
-              "tidak bergerak",
-              "static"
-            ]
-          ]
-        },
-        {
-          "id": "classroom-2",
-          "kind": "content",
-          "q": "Apa yang dilakukan pria di dekat jendela (kanan) sepanjang video?",
-          "a": "berdiri dari kursi, berjalan atau mondar-mandir di dekat jendela, lalu duduk kembali",
-          "keys": [
-            [
-              "berdiri",
-              "berjalan",
-              "stand",
-              "walk",
-              "mondar"
-            ]
-          ]
-        },
-        {
-          "id": "classroom-3",
-          "kind": "content",
-          "q": "Ruangan apa ini?",
-          "a": "ruang kelas atau ruang rapat dengan meja putih dan kursi biru",
-          "keys": [
-            [
-              "kelas",
-              "rapat",
-              "classroom",
-              "meeting",
-              "ruang"
-            ]
-          ]
-        }
+    {
+     "id": "bbb-3",
+     "kind": "content",
+     "q": "Siapa atau apa yang keluar dari lubang di bukit?",
+     "a": "kelinci besar berwarna abu-abu putih",
+     "keys": [
+      [
+       "kelinci",
+       "rabbit",
+       "bunny"
       ]
+     ]
     },
-    "headpose": {
-      "cuts": [],
-      "optional_cuts": [],
-      "profiles": [
-        "cinematic"
-      ],
-      "faces": 2,
-      "speech": false,
-      "speakers": null,
-      "camera": [
-        [
-          0.0,
-          60.0,
-          "static"
-        ]
-      ],
-      "texts": [],
-      "questions": [
-        {
-          "id": "headpose-1",
-          "kind": "content",
-          "q": "Berapa orang yang terlihat?",
-          "a": "dua: seorang perempuan dan seorang laki-laki",
-          "keys": [
-            [
-              "dua",
-              "2",
-              "two"
-            ]
-          ]
-        },
-        {
-          "id": "headpose-2",
-          "kind": "content",
-          "q": "Apa yang mereka lakukan?",
-          "a": "menoleh dan memiringkan kepala ke berbagai arah",
-          "keys": [
-            [
-              "kepala",
-              "menoleh",
-              "miring",
-              "head",
-              "tilt"
-            ]
-          ]
-        },
-        {
-          "id": "headpose-3",
-          "kind": "motion",
-          "q": "Apakah kamera bergerak?",
-          "a": "tidak, kamera diam",
-          "keys": [
-            [
-              "diam",
-              "statis",
-              "tidak bergerak",
-              "static"
-            ]
-          ]
-        }
+    {
+     "id": "bbb-4",
+     "kind": "motion",
+     "q": "Di shot pembuka (langit dan padang rumput), apakah kamera diam atau bergerak?",
+     "a": "bergerak: turun dari langit ke padang rumput (tilt ke bawah) lalu bergeser pelan",
+     "keys": [
+      [
+       "bergerak",
+       "tilt",
+       "geser",
+       "turun",
+       "pan",
+       "moves",
+       "moving"
       ]
-    },
-    "store-aisle": {
-      "cuts": [],
-      "optional_cuts": [],
-      "profiles": [
-        "cinematic",
-        "action"
-      ],
-      "faces": null,
-      "speech": false,
-      "speakers": null,
-      "camera": [
-        [
-          0.0,
-          60.0,
-          "static"
-        ]
-      ],
-      "texts": [],
-      "questions": [
-        {
-          "id": "store-1",
-          "kind": "content",
-          "q": "Tempat apa ini?",
-          "a": "lorong toko berisi piring dan peralatan makan putih",
-          "keys": [
-            [
-              "toko",
-              "store",
-              "lorong",
-              "aisle"
-            ]
-          ]
-        },
-        {
-          "id": "store-2",
-          "kind": "motion",
-          "q": "Apakah kamera bergerak atau diam?",
-          "a": "diam (dari atas), orang-orang yang bergerak",
-          "keys": [
-            [
-              "diam",
-              "statis",
-              "static",
-              "tidak bergerak"
-            ]
-          ]
-        },
-        {
-          "id": "store-3",
-          "kind": "motion",
-          "q": "Ke mana orang-orang bergerak di lorong?",
-          "a": "berjalan dari depan kamera menjauh ke ujung lorong, beberapa kembali",
-          "keys": [
-            [
-              "berjalan",
-              "menjauh",
-              "walk",
-              "lorong",
-              "bergerak"
-            ]
-          ]
-        }
-      ]
-    },
-    "screencast": {
-      "cuts": [],
-      "optional_cuts": [],
-      "profiles": [
-        "screen_recording"
-      ],
-      "faces": null,
-      "speech": false,
-      "speakers": null,
-      "camera": [],
-      "texts": [
-        "cargo 1.97.0",
-        "cat README.md",
-        "vbridge: bridge video ke token (Fase 3)",
-        "git log --oneline",
-        "ls crates/vbridge-core/src"
-      ],
-      "questions": [
-        {
-          "id": "screen-1",
-          "kind": "text",
-          "q": "Versi cargo berapa yang ditampilkan?",
-          "a": "cargo 1.97.0",
-          "keys": [
-            [
-              "1.97"
-            ]
-          ]
-        },
-        {
-          "id": "screen-2",
-          "kind": "text",
-          "q": "File apa yang dibuka dengan cat, dan apa judulnya?",
-          "a": "README.md, judul 'vbridge: bridge video ke token (Fase 3)'",
-          "keys": [
-            [
-              "readme"
-            ]
-          ]
-        },
-        {
-          "id": "screen-3",
-          "kind": "motion",
-          "q": "Apakah isi layar bergulir?",
-          "a": "ya, teks README bergulir ke atas saat dicetak",
-          "keys": [
-            [
-              "gulir",
-              "scroll",
-              "ya",
-              "bergulir"
-            ]
-          ]
-        },
-        {
-          "id": "screen-4",
-          "kind": "text",
-          "q": "Sebutkan satu file .rs yang terdaftar di folder crates/vbridge-core/src.",
-          "a": "misalnya adaptive.rs, audio.rs, budget.rs, camera.rs, pack.rs",
-          "keys": [
-            [
-              "adaptive.rs",
-              "audio.rs",
-              "budget.rs",
-              "camera.rs",
-              "cmd.rs",
-              "diarize.rs",
-              "faces.rs",
-              "fbank.rs",
-              "frames.rs",
-              "lib.rs",
-              "motion.rs",
-              "ocr.rs",
-              "pack.rs",
-              "pipeline.rs",
-              "probe.rs",
-              "profile.rs",
-              "sampler.rs",
-              "shots.rs",
-              "timeline.rs",
-              "visual.rs",
-              "whisper.rs",
-              "vad.rs",
-              "silero.rs",
-              "onnx.rs",
-              "transcribe.rs"
-            ]
-          ]
-        }
-      ]
-    },
-    "talk-2spk": {
-      "cuts": [],
-      "optional_cuts": [],
-      "profiles": [
-        "talking_head",
-        "cinematic"
-      ],
-      "faces": 2,
-      "speech": true,
-      "speakers": 2,
-      "camera": [
-        [
-          0.0,
-          30.0,
-          "static"
-        ]
-      ],
-      "texts": [],
-      "questions": [
-        {
-          "id": "talk2-1",
-          "kind": "audio",
-          "q": "Berapa pembicara berbeda yang terdengar?",
-          "a": "dua",
-          "keys": [
-            [
-              "dua",
-              "2",
-              "two"
-            ]
-          ]
-        }
-      ]
-    },
-    "driver": {
-      "cuts": [
-        [
-          26.767,
-          "hard"
-        ],
-        [
-          28.65,
-          "hard"
-        ],
-        [
-          42.2,
-          "hard"
-        ],
-        [
-          59.067,
-          "hard"
-        ]
-      ],
-      "optional_cuts": [],
-      "profiles": [
-        "cinematic"
-      ],
-      "faces": null,
-      "speech": false,
-      "speakers": null,
-      "camera": [
-        [
-          0.5,
-          26.0,
-          "static"
-        ],
-        [
-          30.0,
-          41.5,
-          "static"
-        ],
-        [
-          43.0,
-          58.5,
-          "static"
-        ]
-      ],
-      "texts": [],
-      "questions": [
-        {
-          "id": "driver-1",
-          "kind": "content",
-          "q": "Apa yang dilakukan orang di video?",
-          "a": "menyetir mobil",
-          "keys": [
-            [
-              "menyetir",
-              "mengemudi",
-              "driving",
-              "kemudi",
-              "mobil"
-            ]
-          ]
-        },
-        {
-          "id": "driver-2",
-          "kind": "content",
-          "q": "Sekitar detik 30 sampai 41, apa yang dilakukan pengemudi?",
-          "a": "menelepon (memegang ponsel di telinga)",
-          "keys": [
-            [
-              "telepon",
-              "ponsel",
-              "phone",
-              "hp"
-            ]
-          ]
-        },
-        {
-          "id": "driver-3",
-          "kind": "motion",
-          "q": "Apakah kamera dipegang tangan atau terpasang diam di mobil?",
-          "a": "terpasang diam di dalam mobil",
-          "keys": [
-            [
-              "terpasang",
-              "diam",
-              "statis",
-              "mounted",
-              "static",
-              "tetap"
-            ]
-          ]
-        }
-      ]
-    },
-    "face-walking": {
-      "cuts": [],
-      "optional_cuts": [],
-      "profiles": [
-        "cinematic"
-      ],
-      "faces": null,
-      "speech": false,
-      "speakers": null,
-      "camera": [
-        [
-          0.0,
-          60.0,
-          "static"
-        ]
-      ],
-      "texts": [],
-      "questions": [
-        {
-          "id": "walk-1",
-          "kind": "motion",
-          "q": "Apakah kamera bergerak?",
-          "a": "tidak, kamera diam di lorong",
-          "keys": [
-            [
-              "diam",
-              "statis",
-              "static",
-              "tidak bergerak"
-            ]
-          ]
-        },
-        {
-          "id": "walk-2",
-          "kind": "content",
-          "q": "Apa yang dilakukan pria berkaus biru?",
-          "a": "berjalan dari ujung lorong mendekati kamera, berdiri menghadap kamera, lalu pergi",
-          "keys": [
-            [
-              "berjalan",
-              "mendekat",
-              "walk",
-              "berdiri"
-            ]
-          ]
-        },
-        {
-          "id": "walk-3",
-          "kind": "content",
-          "q": "Setelah pria itu pergi, siapa yang datang berikutnya?",
-          "a": "seorang perempuan berbaju putih bersulam dan seorang pria berompi, lalu tiga orang di akhir",
-          "keys": [
-            [
-              "perempuan",
-              "wanita",
-              "woman",
-              "dua orang",
-              "pasangan"
-            ]
-          ]
-        }
-      ]
-    },
-    "person-bicycle-car": {
-      "cuts": [],
-      "optional_cuts": [],
-      "profiles": [
-        "cinematic"
-      ],
-      "faces": null,
-      "speech": false,
-      "speakers": null,
-      "camera": [
-        [
-          0.0,
-          53.9,
-          "static"
-        ]
-      ],
-      "texts": [],
-      "questions": [
-        {
-          "id": "pbc-1",
-          "kind": "content",
-          "q": "Apa saja yang melintas di area parkir, berurutan?",
-          "a": "orang berjalan, lalu mobil putih, lalu pesepeda",
-          "keys": [
-            [
-              "orang",
-              "pejalan",
-              "person"
-            ],
-            [
-              "mobil",
-              "car"
-            ],
-            [
-              "sepeda",
-              "bicycle",
-              "pesepeda"
-            ]
-          ]
-        },
-        {
-          "id": "pbc-2",
-          "kind": "motion",
-          "q": "Apakah kamera bergerak?",
-          "a": "tidak, kamera diam dari atas",
-          "keys": [
-            [
-              "diam",
-              "statis",
-              "static",
-              "tidak bergerak"
-            ]
-          ]
-        },
-        {
-          "id": "pbc-3",
-          "kind": "motion",
-          "q": "Mobil putih bergerak ke arah mana?",
-          "a": "masuk dari bawah, lalu ke kiri keluar frame",
-          "keys": [
-            [
-              "kiri",
-              "left"
-            ]
-          ]
-        }
-      ]
-    },
-    "talk-jfk": {
-      "cuts": [],
-      "optional_cuts": [],
-      "profiles": [
-        "talking_head"
-      ],
-      "faces": 1,
-      "speech": true,
-      "speakers": 1,
-      "camera": [
-        [
-          0.0,
-          11.0,
-          "static"
-        ]
-      ],
-      "texts": [],
-      "questions": [
-        {
-          "id": "jfk-1",
-          "kind": "transcript",
-          "q": "Apa yang diucapkan?",
-          "a": "ask not what your country can do for you, ask what you can do for your country",
-          "keys": [
-            [
-              "country"
-            ]
-          ]
-        },
-        {
-          "id": "jfk-2",
-          "kind": "content",
-          "q": "Berapa orang yang terlihat?",
-          "a": "satu pria berkaus biru",
-          "keys": [
-            [
-              "satu",
-              "1",
-              "seorang",
-              "one"
-            ]
-          ]
-        }
-      ]
+     ]
     }
+   ]
+  },
+  "chrome": {
+   "cuts": [
+    [
+     7.441,
+     "gradual"
+    ],
+    [
+     9.343,
+     "hard"
+    ],
+    [
+     10.544,
+     "hard"
+    ],
+    [
+     13.146,
+     "hard"
+    ],
+    [
+     16.149,
+     "hard"
+    ],
+    [
+     18.7,
+     "gradual"
+    ],
+    [
+     21.188,
+     "hard"
+    ],
+    [
+     22.2,
+     "gradual"
+    ],
+    [
+     26.3,
+     "gradual"
+    ]
+   ],
+   "optional_cuts": [
+    14.45,
+    7.474,
+    10.711
+   ],
+   "profiles": [
+    "motion_graphics",
+    "cinematic",
+    "music",
+    "action"
+   ],
+   "faces": null,
+   "speech": false,
+   "speakers": null,
+   "camera": [],
+   "texts": [
+    "Open a new browser.",
+    "Chrome fast."
+   ],
+   "questions": [
+    {
+     "id": "chrome-1",
+     "kind": "text",
+     "q": "Kalimat apa yang tertulis di layar putih menjelang akhir?",
+     "a": "Open a new browser. Chrome fast.",
+     "keys": [
+      [
+       "new browser"
+      ],
+      [
+       "chrome fast"
+      ]
+     ]
+    },
+    {
+     "id": "chrome-2",
+     "kind": "content",
+     "q": "Benda apa yang dipakai anak laki-laki itu?",
+     "a": "laptop",
+     "keys": [
+      [
+       "laptop",
+       "komputer"
+      ]
+     ]
+    },
+    {
+     "id": "chrome-3",
+     "kind": "content",
+     "q": "Di akhir video, anak itu berbaring di mana?",
+     "a": "di hammock (ayunan jaring) di antara pohon",
+     "keys": [
+      [
+       "hammock",
+       "ayunan",
+       "tempat tidur gantung"
+      ]
+     ]
+    }
+   ]
+  },
+  "classroom": {
+   "cuts": [],
+   "optional_cuts": [],
+   "profiles": [
+    "cinematic"
+   ],
+   "faces": null,
+   "speech": null,
+   "speakers": null,
+   "camera": [
+    [
+     0.0,
+     32.8,
+     "static"
+    ]
+   ],
+   "texts": [],
+   "questions": [
+    {
+     "id": "classroom-1",
+     "kind": "motion",
+     "q": "Apakah kamera bergerak?",
+     "a": "tidak, kamera diam",
+     "keys": [
+      [
+       "diam",
+       "statis",
+       "tidak bergerak",
+       "static"
+      ]
+     ]
+    },
+    {
+     "id": "classroom-2",
+     "kind": "content",
+     "q": "Apa yang dilakukan pria di dekat jendela (kanan) sepanjang video?",
+     "a": "berdiri dari kursi, berjalan atau mondar-mandir di dekat jendela, lalu duduk kembali",
+     "keys": [
+      [
+       "berdiri",
+       "berjalan",
+       "stand",
+       "walk",
+       "mondar"
+      ]
+     ]
+    },
+    {
+     "id": "classroom-3",
+     "kind": "content",
+     "q": "Ruangan apa ini?",
+     "a": "ruang kelas atau ruang rapat dengan meja putih dan kursi biru",
+     "keys": [
+      [
+       "kelas",
+       "rapat",
+       "classroom",
+       "meeting",
+       "ruang"
+      ]
+     ]
+    }
+   ]
+  },
+  "headpose": {
+   "cuts": [],
+   "optional_cuts": [],
+   "profiles": [
+    "cinematic"
+   ],
+   "faces": 2,
+   "speech": false,
+   "speakers": null,
+   "camera": [
+    [
+     0.0,
+     60.0,
+     "static"
+    ]
+   ],
+   "texts": [],
+   "questions": [
+    {
+     "id": "headpose-1",
+     "kind": "content",
+     "q": "Berapa orang yang terlihat?",
+     "a": "dua: seorang perempuan dan seorang laki-laki",
+     "keys": [
+      [
+       "dua",
+       "2",
+       "two"
+      ]
+     ]
+    },
+    {
+     "id": "headpose-2",
+     "kind": "content",
+     "q": "Apa yang mereka lakukan?",
+     "a": "menoleh dan memiringkan kepala ke berbagai arah",
+     "keys": [
+      [
+       "kepala",
+       "menoleh",
+       "miring",
+       "head",
+       "tilt"
+      ]
+     ]
+    },
+    {
+     "id": "headpose-3",
+     "kind": "motion",
+     "q": "Apakah kamera bergerak?",
+     "a": "tidak, kamera diam",
+     "keys": [
+      [
+       "diam",
+       "statis",
+       "tidak bergerak",
+       "static"
+      ]
+     ]
+    }
+   ]
+  },
+  "store-aisle": {
+   "cuts": [],
+   "optional_cuts": [],
+   "profiles": [
+    "cinematic",
+    "action"
+   ],
+   "faces": null,
+   "speech": false,
+   "speakers": null,
+   "camera": [
+    [
+     0.0,
+     60.0,
+     "static"
+    ]
+   ],
+   "texts": [],
+   "questions": [
+    {
+     "id": "store-1",
+     "kind": "content",
+     "q": "Tempat apa ini?",
+     "a": "lorong toko berisi piring dan peralatan makan putih",
+     "keys": [
+      [
+       "toko",
+       "store",
+       "lorong",
+       "aisle"
+      ]
+     ]
+    },
+    {
+     "id": "store-2",
+     "kind": "motion",
+     "q": "Apakah kamera bergerak atau diam?",
+     "a": "diam (dari atas), orang-orang yang bergerak",
+     "keys": [
+      [
+       "diam",
+       "statis",
+       "static",
+       "tidak bergerak"
+      ]
+     ]
+    },
+    {
+     "id": "store-3",
+     "kind": "motion",
+     "q": "Ke mana orang-orang bergerak di lorong?",
+     "a": "berjalan dari depan kamera menjauh ke ujung lorong, beberapa kembali",
+     "keys": [
+      [
+       "berjalan",
+       "menjauh",
+       "walk",
+       "lorong",
+       "bergerak"
+      ]
+     ]
+    }
+   ]
+  },
+  "screencast": {
+   "cuts": [],
+   "optional_cuts": [],
+   "profiles": [
+    "screen_recording"
+   ],
+   "faces": null,
+   "speech": false,
+   "speakers": null,
+   "camera": [],
+   "texts": [
+    "cargo 1.97.0",
+    "cat README.md",
+    "vbridge: bridge video ke token (Fase 3)",
+    "git log --oneline",
+    "ls crates/vbridge-core/src"
+   ],
+   "questions": [
+    {
+     "id": "screen-1",
+     "kind": "text",
+     "q": "Versi cargo berapa yang ditampilkan?",
+     "a": "cargo 1.97.0",
+     "keys": [
+      [
+       "1.97"
+      ]
+     ]
+    },
+    {
+     "id": "screen-2",
+     "kind": "text",
+     "q": "File apa yang dibuka dengan cat, dan apa judulnya?",
+     "a": "README.md, judul 'vbridge: bridge video ke token (Fase 3)'",
+     "keys": [
+      [
+       "readme"
+      ]
+     ]
+    },
+    {
+     "id": "screen-3",
+     "kind": "motion",
+     "q": "Apakah isi layar bergulir?",
+     "a": "ya, teks README bergulir ke atas saat dicetak",
+     "keys": [
+      [
+       "gulir",
+       "scroll",
+       "ya",
+       "bergulir"
+      ]
+     ]
+    },
+    {
+     "id": "screen-4",
+     "kind": "text",
+     "q": "Sebutkan satu file .rs yang terdaftar di folder crates/vbridge-core/src.",
+     "a": "misalnya adaptive.rs, audio.rs, budget.rs, camera.rs, pack.rs",
+     "keys": [
+      [
+       "adaptive.rs",
+       "audio.rs",
+       "budget.rs",
+       "camera.rs",
+       "cmd.rs",
+       "diarize.rs",
+       "faces.rs",
+       "fbank.rs",
+       "frames.rs",
+       "lib.rs",
+       "motion.rs",
+       "ocr.rs",
+       "pack.rs",
+       "pipeline.rs",
+       "probe.rs",
+       "profile.rs",
+       "sampler.rs",
+       "shots.rs",
+       "timeline.rs",
+       "visual.rs",
+       "whisper.rs",
+       "vad.rs",
+       "silero.rs",
+       "onnx.rs",
+       "transcribe.rs"
+      ]
+     ]
+    }
+   ]
+  },
+  "talk-2spk": {
+   "cuts": [],
+   "optional_cuts": [],
+   "profiles": [
+    "talking_head",
+    "cinematic"
+   ],
+   "faces": 2,
+   "speech": true,
+   "speakers": 2,
+   "camera": [
+    [
+     0.0,
+     30.0,
+     "static"
+    ]
+   ],
+   "texts": [],
+   "questions": [
+    {
+     "id": "talk2-1",
+     "kind": "audio",
+     "q": "Berapa pembicara berbeda yang terdengar?",
+     "a": "dua",
+     "keys": [
+      [
+       "dua",
+       "2",
+       "two"
+      ]
+     ]
+    }
+   ]
+  },
+  "driver": {
+   "cuts": [
+    [
+     26.767,
+     "hard"
+    ],
+    [
+     28.65,
+     "hard"
+    ],
+    [
+     42.2,
+     "hard"
+    ],
+    [
+     59.067,
+     "hard"
+    ]
+   ],
+   "optional_cuts": [],
+   "profiles": [
+    "cinematic"
+   ],
+   "faces": null,
+   "speech": false,
+   "speakers": null,
+   "camera": [
+    [
+     0.5,
+     26.0,
+     "static"
+    ],
+    [
+     30.0,
+     41.5,
+     "static"
+    ],
+    [
+     43.0,
+     58.5,
+     "static"
+    ]
+   ],
+   "texts": [],
+   "questions": [
+    {
+     "id": "driver-1",
+     "kind": "content",
+     "q": "Apa yang dilakukan orang di video?",
+     "a": "menyetir mobil",
+     "keys": [
+      [
+       "menyetir",
+       "mengemudi",
+       "driving",
+       "kemudi",
+       "mobil"
+      ]
+     ]
+    },
+    {
+     "id": "driver-2",
+     "kind": "content",
+     "q": "Sekitar detik 30 sampai 41, apa yang dilakukan pengemudi?",
+     "a": "menelepon (memegang ponsel di telinga)",
+     "keys": [
+      [
+       "telepon",
+       "ponsel",
+       "phone",
+       "hp"
+      ]
+     ]
+    },
+    {
+     "id": "driver-3",
+     "kind": "motion",
+     "q": "Apakah kamera dipegang tangan atau terpasang diam di mobil?",
+     "a": "terpasang diam di dalam mobil",
+     "keys": [
+      [
+       "terpasang",
+       "diam",
+       "statis",
+       "mounted",
+       "static",
+       "tetap"
+      ]
+     ]
+    }
+   ]
+  },
+  "face-walking": {
+   "cuts": [],
+   "optional_cuts": [],
+   "profiles": [
+    "cinematic"
+   ],
+   "faces": null,
+   "speech": false,
+   "speakers": null,
+   "camera": [
+    [
+     0.0,
+     60.0,
+     "static"
+    ]
+   ],
+   "texts": [],
+   "questions": [
+    {
+     "id": "walk-1",
+     "kind": "motion",
+     "q": "Apakah kamera bergerak?",
+     "a": "tidak, kamera diam di lorong",
+     "keys": [
+      [
+       "diam",
+       "statis",
+       "static",
+       "tidak bergerak"
+      ]
+     ]
+    },
+    {
+     "id": "walk-2",
+     "kind": "content",
+     "q": "Apa yang dilakukan pria berkaus biru?",
+     "a": "berjalan dari ujung lorong mendekati kamera, berdiri menghadap kamera, lalu pergi",
+     "keys": [
+      [
+       "berjalan",
+       "mendekat",
+       "walk",
+       "berdiri"
+      ]
+     ]
+    },
+    {
+     "id": "walk-3",
+     "kind": "content",
+     "q": "Setelah pria itu pergi, siapa yang datang berikutnya?",
+     "a": "seorang perempuan berbaju putih bersulam dan seorang pria berompi, lalu tiga orang di akhir",
+     "keys": [
+      [
+       "perempuan",
+       "wanita",
+       "woman",
+       "dua orang",
+       "pasangan"
+      ]
+     ]
+    }
+   ]
+  },
+  "person-bicycle-car": {
+   "cuts": [],
+   "optional_cuts": [],
+   "profiles": [
+    "cinematic"
+   ],
+   "faces": null,
+   "speech": false,
+   "speakers": null,
+   "camera": [
+    [
+     0.0,
+     53.9,
+     "static"
+    ]
+   ],
+   "texts": [],
+   "questions": [
+    {
+     "id": "pbc-1",
+     "kind": "content",
+     "q": "Apa saja yang melintas di area parkir, berurutan?",
+     "a": "orang berjalan, lalu mobil putih, lalu pesepeda",
+     "keys": [
+      [
+       "orang",
+       "pejalan",
+       "person"
+      ],
+      [
+       "mobil",
+       "car"
+      ],
+      [
+       "sepeda",
+       "bicycle",
+       "pesepeda"
+      ]
+     ]
+    },
+    {
+     "id": "pbc-2",
+     "kind": "motion",
+     "q": "Apakah kamera bergerak?",
+     "a": "tidak, kamera diam dari atas",
+     "keys": [
+      [
+       "diam",
+       "statis",
+       "static",
+       "tidak bergerak"
+      ]
+     ]
+    },
+    {
+     "id": "pbc-3",
+     "kind": "motion",
+     "q": "Mobil putih bergerak ke arah mana?",
+     "a": "masuk dari bawah, lalu ke kiri keluar frame",
+     "keys": [
+      [
+       "kiri",
+       "left"
+      ]
+     ]
+    }
+   ]
+  },
+  "talk-jfk": {
+   "cuts": [],
+   "optional_cuts": [],
+   "profiles": [
+    "talking_head"
+   ],
+   "faces": 1,
+   "speech": true,
+   "speakers": 1,
+   "camera": [
+    [
+     0.0,
+     11.0,
+     "static"
+    ]
+   ],
+   "texts": [],
+   "questions": [
+    {
+     "id": "jfk-1",
+     "kind": "transcript",
+     "q": "Apa yang diucapkan?",
+     "a": "ask not what your country can do for you, ask what you can do for your country",
+     "keys": [
+      [
+       "country"
+      ]
+     ]
+    },
+    {
+     "id": "jfk-2",
+     "kind": "content",
+     "q": "Berapa orang yang terlihat?",
+     "a": "satu pria berkaus biru",
+     "keys": [
+      [
+       "satu",
+       "1",
+       "seorang",
+       "one"
+      ]
+     ]
+    }
+   ],
+   "transcript_ref": "And so my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
   }
+ }
 }

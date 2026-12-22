@@ -31,6 +31,17 @@ def text_hit(truth, lines):
         best = max(best, difflib.SequenceMatcher(None, tn, cn).ratio())
     return best
 
+def wer(ref, hyp):
+    """Word error rate: jarak edit kata / jumlah kata acuan."""
+    r, h = norm(ref).split(), norm(hyp).split()
+    d = list(range(len(h) + 1))
+    for i in range(1, len(r) + 1):
+        prev, d[0] = d[0], i
+        for j in range(1, len(h) + 1):
+            cur = min(d[j] + 1, d[j - 1] + 1, prev + (r[i - 1] != h[j - 1]))
+            prev, d[j] = d[j], cur
+    return d[len(h)] / max(len(r), 1)
+
 def camera_label(sentence):
     if sentence is None:
         return "unknown"
@@ -127,13 +138,24 @@ def main():
             hits.append(h)
             agg["text"][0] += h >= 0.8; agg["text"][1] += 1
         r["text"] = (f"{sum(h >= 0.8 for h in hits)}/{len(hits)} ({len(lines)} baris)" if hits else f"- ({len(lines)} baris)")
+        # Transkrip: WER bila ada acuan; kata di video tanpa ucapan (karangan).
+        words = [x["text"] for s in tl["segments"] for x in s.get("transcript", [])]
+        if tr.get("transcript_ref"):
+            w = wer(tr["transcript_ref"], " ".join(words))
+            r["transcript"] = f"WER {w:.2f}"
+            agg.setdefault("wer", []).append(w)
+        elif tr.get("speech") is False:
+            n = sum(len(norm(x).split()) for x in words)
+            r["transcript"] = f"{n} kata karangan" if n else "kosong (benar)"
+            agg.setdefault("nospeech", [0, 0])
+            agg["nospeech"][0] += n == 0; agg["nospeech"][1] += 1
         tf = tokens_per_min(os.path.join(a.dir, vid, "fixed", "log.txt"))
         ta = tokens_per_min(os.path.join(a.dir, vid, "adaptive", "log.txt"))
         r["tpm"] = f"{tf} -> {ta}"
         if tf and ta:
             agg["tpm"].append(ta / tf)
         rows.append(r)
-    cols = ["id", "split", "cuts", "profile", "faces", "speakers", "camera", "text", "tpm"]
+    cols = ["id", "split", "cuts", "profile", "faces", "speakers", "camera", "text", "transcript", "tpm"]
     print("| " + " | ".join(cols) + " |"); print("|" + "---|" * len(cols))
     for r in rows:
         print("| " + " | ".join(str(r.get(c, "")) for c in cols) + " |")
@@ -143,7 +165,9 @@ def main():
             "text_hits": f"{agg['text'][0]}/{agg['text'][1]}", "faces_ok": f"{agg['faces'][0]}/{agg['faces'][1]}",
             "speakers_ok": f"{agg['spk'][0]}/{agg['spk'][1]}",
             "tpm_ratio_max": round(max(agg["tpm"]), 3) if agg["tpm"] else None,
-            "tpm_ratio_mean": round(sum(agg["tpm"]) / len(agg["tpm"]), 3) if agg["tpm"] else None}
+            "tpm_ratio_mean": round(sum(agg["tpm"]) / len(agg["tpm"]), 3) if agg["tpm"] else None,
+            "transcript_wer": [round(w, 3) for w in agg.get("wer", [])],
+            "no_speech_empty": "{}/{}".format(*agg["nospeech"]) if "nospeech" in agg else None}
     print("\n" + json.dumps(summ, ensure_ascii=False))
     if a.json:
         json.dump({"rows": rows, "summary": summ}, open(a.json, "w"), ensure_ascii=False, indent=1)

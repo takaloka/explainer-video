@@ -36,14 +36,28 @@ fn only_sound_tags(text: &str) -> bool {
     true
 }
 
+/// Gumaman yang bukan kata (selain kata pengisi di [`crate::budget::FILLERS`]).
+const HUMS: &[&str] = &["hm", "mm", "mmm", "mhm"];
+
+/// Apakah teks hanya gumaman dan kata pengisi (`Hmm-hmm`, `Mm-hmm`, `Uh, um`).
+fn only_hums(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .all(|w| {
+            let w = w.to_lowercase();
+            crate::budget::FILLERS.contains(&w.as_str()) || HUMS.contains(&w.as_str())
+        })
+}
+
 /// Ubah satu segmen Whisper (cap waktu centidetik) menjadi [`TranscriptSegment`].
 /// Penanda pergantian pembicara `>>` dibuang; teks kosong atau yang hanya
-/// tag suara (`[Music]`, `(whimpering)`, `♪`) dibuang karena bukan ucapan.
+/// tag suara (`[Music]`, `(whimpering)`, `♪`) atau gumaman (`Hmm-hmm`) dibuang
+/// karena bukan ucapan.
 pub fn segment_from_centis(t0: i64, t1: i64, text: &str) -> Option<TranscriptSegment> {
     let cleaned = text.replace(">>", " ");
     let text = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = text.as_str();
-    if text.is_empty() || only_sound_tags(text) {
+    if text.is_empty() || only_sound_tags(text) || only_hums(text) {
         return None;
     }
     let start_s = t0 as f64 / 100.0;
@@ -129,6 +143,20 @@ mod tests {
             assert!(segment_from_centis(0, 100, t).is_none(), "{t:?}");
         }
         assert!(segment_from_centis(0, 100, "[Music] Halo semua").is_some());
+    }
+
+    #[test]
+    fn humming_alone_is_not_speech() {
+        // Whisper asli pada iklan Chrome (tanpa ucapan): gumaman saja.
+        for t in [
+            "Hmm-hmm-hmm-hmm-hmm.",
+            "Hmm? Hmm-hmm-hmm?",
+            "Mm-hmm.",
+            "Uh, um.",
+        ] {
+            assert!(segment_from_centis(0, 100, t).is_none(), "{t:?}");
+        }
+        assert!(segment_from_centis(0, 100, "Hmm, oke.").is_some());
     }
 
     #[test]
