@@ -26,15 +26,16 @@ pub fn init_runtime(lib: Option<&Path>) -> Result<()> {
             }
         },
     };
-    let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
-    if loaded.is_some() {
-        return Ok(());
-    }
+    // Path yang salah selalu galat, juga bila runtime sudah dimuat sebelumnya.
     if !path.is_file() {
         return Err(Error::Model(format!(
             "pustaka ONNX Runtime tidak ditemukan: {}",
             path.display()
         )));
+    }
+    let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    if loaded.is_some() {
+        return Ok(());
     }
     ort::init_from(&path)
         .map_err(|e| model_err(&format!("gagal memuat {}", path.display()), e))?

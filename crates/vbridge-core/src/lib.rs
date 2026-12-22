@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod cmd;
 pub mod error;
+pub mod faces;
 pub mod frames;
 #[cfg(feature = "onnx")]
 pub mod onnx;
