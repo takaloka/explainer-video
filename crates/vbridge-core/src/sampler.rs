@@ -7,6 +7,14 @@ use crate::visual::{CHANGE_DIFF, FrameStat, hamming};
 pub const VIDEO_END_MARGIN_S: f64 = 0.05;
 /// dHash yang berbeda paling banyak sekian bit dianggap duplikat.
 pub const DUPLICATE_BITS: u32 = 4;
+/// Shot cinematic dan musik mendapat satu frame `puncak_objek` per jendela
+/// sepanjang ini: saat objek yang bergerak tampak terbesar. Pada kamera diam
+/// (pengawas, lorong) frame awal, tengah dan akhir sering kosong; orang atau
+/// mobil hanya lewat sebentar (set video asli `eval/`).
+pub const OBJECT_WINDOW_S: f64 = 15.0;
+/// Jarak minimal frame puncak objek ke frame lain.
+pub const OBJECT_MIN_GAP_S: f64 = 1.0;
+
 /// Jarak minimal dua frame perubahan pada motion graphics (maksimal 3 fps).
 pub const MG_MIN_GAP_S: f64 = 1.0 / 3.0;
 
@@ -21,7 +29,7 @@ pub struct Pick {
 pub fn reason_priority(reason: &str) -> u8 {
     match reason {
         "awal_shot" => 4,
-        "perubahan_visual" => 3,
+        "perubahan_visual" | "puncak_objek" => 3,
         "puncak_gerak" | "tengah_shot" | "akhir_shot" | "tengah_segmen" | "akhir_video" => 2,
         r if r.starts_with("interval_") => 1,
         _ => 0,
@@ -79,7 +87,7 @@ pub fn plan_picks(
                     reason: "tengah_shot",
                 }]
             } else {
-                vec![
+                let mut v = vec![
                     awal,
                     Pick {
                         t_s: start_s + dur / 2.0,
@@ -89,7 +97,29 @@ pub fn plan_picks(
                         t_s: end_s - 0.5,
                         reason: "akhir_shot",
                     },
-                ]
+                ];
+                let mut w0 = start_s;
+                while w0 < end_s - 1e-9 {
+                    let w1 = (w0 + OBJECT_WINDOW_S).min(end_s);
+                    let mut best: Option<(f64, f32)> = None;
+                    for f in inner.iter().filter(|f| f.t_s >= w0 && f.t_s < w1) {
+                        let area = f.motion.and_then(|m| m.local).map_or(0.0, |l| l.area);
+                        if area > 0.0 && best.is_none_or(|b| area > b.1) {
+                            best = Some((f.t_s, area));
+                        }
+                    }
+                    if let Some((t, _)) = best
+                        && v.iter()
+                            .all(|p| (p.t_s - t).abs() >= OBJECT_MIN_GAP_S - 1e-9)
+                    {
+                        v.push(Pick {
+                            t_s: t,
+                            reason: "puncak_objek",
+                        });
+                    }
+                    w0 = w1;
+                }
+                v
             }
         }
         Profile::MotionGraphics => {
@@ -360,5 +390,36 @@ mod tests {
     fn without_proxy_stats_nothing_is_deduplicated() {
         let p = plan_picks(0.0, 25.0, Profile::TalkingHead, &[], 25.0);
         assert_eq!(p.len(), 3);
+    }
+    #[test]
+    fn cinematic_takes_the_largest_moving_object_per_window() {
+        // Kamera pengawas diam: mobil terbesar di 12 s, orang di 31 s; tanpa
+        // objek di 15..30 s. Satu frame puncak objek per jendela 15 s.
+        let mut st = stats(40.0, &[]);
+        for f in &mut st {
+            let area = match (f.t_s * 4.0).round() as i64 {
+                44..=52 => 0.1 + 0.02 * ((f.t_s * 4.0) as f32 - 44.0).min(4.0),
+                124 => 0.2,
+                _ => 0.0,
+            };
+            if area > 0.0 {
+                f.motion = Some(crate::motion::GlobalMotion {
+                    valid: 0.9,
+                    local: Some(crate::motion::LocalMotion {
+                        area,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            }
+        }
+        let p = plan_picks(0.0, 40.0, Profile::Cinematic, &st, 40.0);
+        let peaks: Vec<f64> = p
+            .iter()
+            .filter(|x| x.reason == "puncak_objek")
+            .map(|x| x.t_s)
+            .collect();
+        assert_eq!(peaks, vec![12.0, 31.0]);
+        assert_eq!(reason_priority("puncak_objek"), 3);
     }
 }

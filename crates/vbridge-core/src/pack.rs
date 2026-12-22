@@ -396,7 +396,7 @@ fn assemble(
 pub const BUDGET_RESERVE: f64 = 0.10;
 
 /// Frame `screen_recording` tidak dikecilkan di bawah sisi panjang ini.
-pub const SCREEN_MIN_SIDE: u32 = 1024;
+pub const SCREEN_MIN_SIDE: u32 = 768;
 
 /// Frame dalam urutan timeline, dengan prioritas dan ukuran turunannya.
 struct FrameItem {
@@ -825,17 +825,18 @@ mod tests {
     }
 
     #[test]
-    fn screen_recording_goes_down_to_1024_but_not_below() {
-        // Rekaman layar 1280 px yang satu frame aslinya saja melewati anggaran
-        // (terminal asli: anggaran setara Fase 1 lebih kecil dari satu frame 1280).
+    fn screen_recording_goes_down_to_768_but_not_below() {
+        // Rekaman layar 1024 px yang satu frame aslinya saja melewati anggaran.
+        // Pembaca buta masih membaca teks terminal asli pada frame 768 px
+        // (versi cargo, daftar file), jadi 768 batas bawahnya.
         let dir = tempfile::tempdir().unwrap();
-        let tl = budget_timeline(dir.path(), 1280, 720, Profile::ScreenRecording);
+        let tl = budget_timeline(dir.path(), 1024, 576, Profile::ScreenRecording);
         let text = text_tokens(&tl, dir.path());
-        let budget = budget_for(text + estimate_image_tokens(1024, 576) + 50);
+        let budget = budget_for(text + estimate_image_tokens(768, 432) + 50);
         let (body, stats) =
             build_claude_request_budget(&tl, dir.path(), &opts(100), budget).unwrap();
         assert_eq!(stats.images, 1);
-        assert_eq!(image_dims(&body), vec![(1024, 576)]);
+        assert_eq!(image_dims(&body), vec![(768, 432)]);
     }
 
     #[test]
