@@ -80,7 +80,63 @@ pub fn clean_line(s: &str) -> Option<String> {
     let digit = text.chars().any(|c| c.is_ascii_digit());
     // Dua huruf tanpa angka hampir selalu potongan salah baca.
     let enough = alnum >= 3 || (alnum >= 2 && digit);
-    (enough && alnum * 2 >= chars).then_some(text)
+    (enough && alnum * 2 >= chars && word_shapes_ok(&text)).then_some(text)
+}
+
+/// Sekurangnya separuh huruf baris ada di kata yang bentuknya wajar.
+/// ocrs tidak memberi skor keyakinan; sampah dari tekstur dan huruf bergaya
+/// di video asli punya bentuk khas (lihat [`plausible_word`]).
+fn word_shapes_ok(text: &str) -> bool {
+    let (mut ok, mut all) = (0usize, 0usize);
+    for word in text
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty())
+    {
+        let n = word.chars().count();
+        all += n;
+        if plausible_word(word) {
+            ok += n;
+        }
+    }
+    ok * 2 >= all
+}
+
+/// Kata wajar: huruf kecil semua, besar semua, atau gabungan kata berawal
+/// huruf besar (`YouTube`, `iPhone`); tanpa huruf yang berulang 4 kali; dan
+/// punya vokal, kecuali singkatan huruf besar sampai 5 huruf (`HTML`).
+fn plausible_word(word: &str) -> bool {
+    let cs: Vec<char> = word.chars().collect();
+    if cs
+        .windows(4)
+        .any(|w| w.iter().all(|c| c.to_lowercase().eq(w[0].to_lowercase())))
+    {
+        return false;
+    }
+    let upper = cs.iter().all(|c| !c.is_lowercase());
+    let lower = cs.iter().all(|c| !c.is_uppercase());
+    // Awalan kecil opsional, lalu potongan Besar+kecil (minimal 2 kecil),
+    // atau satu huruf besar di awal kata saja (`Load`, `I`).
+    let camel = {
+        let start = cs.iter().take_while(|c| !c.is_uppercase()).count();
+        let mut i = start;
+        let mut good = true;
+        let mut chunks = 0;
+        while i < cs.len() {
+            let tail = cs[i + 1..].iter().take_while(|c| !c.is_uppercase()).count();
+            if tail < 2 && !(start == 0 && i == 0 && i + 1 + tail == cs.len()) {
+                good = false;
+                break;
+            }
+            chunks += 1;
+            i += 1 + tail;
+        }
+        good && chunks >= 1
+    };
+    if !(upper || lower || camel) {
+        return false;
+    }
+    let vowel = cs.iter().any(|c| "aeiouyAEIOUY".contains(*c));
+    vowel || (upper && cs.len() <= 5) || cs.len() < 3
 }
 
 /// Huruf kecil, hanya huruf/angka dan satu spasi.
@@ -325,6 +381,34 @@ mod tests {
         }
         assert_eq!(clean_line("50%"), Some("50%".to_string()));
         assert_eq!(clean_line("abc"), Some("abc".to_string()));
+    }
+
+    #[test]
+    fn word_shape_garbage_is_dropped() {
+        // Sampah ocrs pada tekstur dan huruf bergaya di video asli: huruf besar
+        // kecil yang berselang-seling, huruf yang berulang, kata tanpa vokal.
+        for g in [
+            "PtReY",
+            "OvIu aEB",
+            "Ko vdiC",
+            "51pnbw",
+            "Mwwwwwwwwwwwwwosample label",
+            "osIn",
+        ] {
+            assert_eq!(clean_line(g), None, "{g:?}");
+        }
+        for k in [
+            "decoration sample",
+            "BGOLDENLAP STUDIOS)",
+            "cargo 1.97.0",
+            "pay Load.json' (perintah 'pack')",
+            "YouTube",
+            "iPhone 15",
+            "HTML",
+            "Open a new browser. Chrome fast.",
+        ] {
+            assert_eq!(clean_line(k).as_deref(), Some(k), "{k:?}");
+        }
     }
 
     #[test]
