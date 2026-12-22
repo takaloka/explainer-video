@@ -414,10 +414,15 @@ fn frame_items(timeline: &Timeline) -> Vec<FrameItem> {
     for seg in &timeline.segments {
         let screen = seg.profile == Some(Profile::ScreenRecording);
         for f in &seg.frames {
-            // Teks kecil di rekaman layar: paling kecil SCREEN_MIN_SIDE.
-            let smaller = next_tier(f.w.max(f.h))
-                .filter(|&t| !screen || t >= SCREEN_MIN_SIDE)
-                .map(|t| crate::frames::target_dims(f.w, f.h, t));
+            // Rekaman layar langsung ke SCREEN_MIN_SIDE (teksnya ikut sebagai
+            // baris OCR); lainnya turun satu tingkat.
+            let long = f.w.max(f.h);
+            let tier = if screen {
+                (long > SCREEN_MIN_SIDE).then_some(SCREEN_MIN_SIDE)
+            } else {
+                next_tier(long)
+            };
+            let smaller = tier.map(|t| crate::frames::target_dims(f.w, f.h, t));
             items.push(FrameItem {
                 t_s: f.t_s,
                 priority: reason_priority(&f.reason),
@@ -831,6 +836,19 @@ mod tests {
         // (versi cargo, daftar file), jadi 768 batas bawahnya.
         let dir = tempfile::tempdir().unwrap();
         let tl = budget_timeline(dir.path(), 1024, 576, Profile::ScreenRecording);
+        let text = text_tokens(&tl, dir.path());
+        let budget = budget_for(text + estimate_image_tokens(768, 432) + 50);
+        let (body, stats) =
+            build_claude_request_budget(&tl, dir.path(), &opts(100), budget).unwrap();
+        assert_eq!(stats.images, 1);
+        assert_eq!(image_dims(&body), vec![(768, 432)]);
+    }
+
+    #[test]
+    fn screen_recording_1280_goes_straight_to_768() {
+        // Frame layar 1280 px (bawaan profil): ukuran kecilnya 768, bukan 1024.
+        let dir = tempfile::tempdir().unwrap();
+        let tl = budget_timeline(dir.path(), 1280, 720, Profile::ScreenRecording);
         let text = text_tokens(&tl, dir.path());
         let budget = budget_for(text + estimate_image_tokens(768, 432) + 50);
         let (body, stats) =
