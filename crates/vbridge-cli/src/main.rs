@@ -78,6 +78,10 @@ struct AnalyzeArgs {
     /// Kode bahasa untuk Whisper, misalnya `id`. Kosong = deteksi otomatis.
     #[arg(long)]
     pub language: Option<String>,
+    /// Prompt awal Whisper: kosakata yang sering salah dengar, misalnya nama
+    /// merek, kota dan istilah teknis ("Takaloka, Bojonegoro, Next.js").
+    #[arg(long)]
+    pub whisper_prompt: Option<String>,
     /// Cara memilih frame.
     #[arg(long, value_enum, default_value_t = Sampler::Adaptive)]
     pub sampler: Sampler,
@@ -337,9 +341,13 @@ fn prepare(args: &AnalyzeArgs) -> Result<Prepared> {
     if !adaptive && a.ocr_det_model.is_some() {
         bail!("--ocr-det-model dan --ocr-rec-model hanya dipakai dengan --sampler adaptive");
     }
+    if a.whisper_prompt.is_some() && a.whisper_model.is_none() {
+        bail!("--whisper-prompt hanya dipakai bersama --whisper-model");
+    }
     let transcriber = load_transcriber(
         a.whisper_model.as_ref(),
         a.language.as_deref(),
+        a.whisper_prompt.as_deref(),
         !a.whisper_cpu,
     )?;
     #[cfg(feature = "onnx")]
@@ -556,6 +564,7 @@ fn onnx_report(used: bool, device: vbridge_core::gpu::OnnxDevice) -> String {
 fn load_transcriber(
     model: Option<&PathBuf>,
     language: Option<&str>,
+    prompt: Option<&str>,
     use_gpu: bool,
 ) -> Result<Option<Box<dyn Transcriber>>> {
     let Some(model) = model else {
@@ -564,12 +573,13 @@ fn load_transcriber(
     #[cfg(feature = "whisper")]
     {
         let t = vbridge_core::whisper::WhisperTranscriber::with_gpu(model, language, use_gpu)
-            .with_context(|| format!("gagal memuat model Whisper {}", model.display()))?;
+            .with_context(|| format!("gagal memuat model Whisper {}", model.display()))?
+            .with_prompt(prompt)?;
         Ok(Some(Box::new(t)))
     }
     #[cfg(not(feature = "whisper"))]
     {
-        let _ = (language, use_gpu);
+        let _ = (language, prompt, use_gpu);
         bail!(
             "--whisper-model {} diberikan, tetapi vbridge dibangun tanpa Whisper. \
              Bangun ulang dengan: cargo build --release --features whisper",

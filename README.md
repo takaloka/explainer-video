@@ -27,7 +27,7 @@ Fase 3 menambah, juga di mode `adaptive` (timeline versi 0.3):
 
 - Rust 1.88 atau lebih baru (dikembangkan dengan 1.97).
 - FFmpeg dan ffprobe di `PATH` (diuji dengan FFmpeg 6.1).
-- Hanya untuk transkripsi: CMake dan compiler C/C++ (whisper.cpp dibangun otomatis oleh crate `whisper-rs`), plus file model Whisper format ggml, misalnya `ggml-base.bin` atau `ggml-small.bin` dari `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin` (unduhannya dialihkan ke CDN Hugging Face `*.hf.co`; diuji dengan `ggml-small.bin` sha256 `1be3a9b2…87b` dan `ggml-base.bin` sha256 `60ed5bc3…efe`). Pakai model multibahasa (tanpa `.en`) untuk bahasa Indonesia. File model diunduh terpisah dan tidak ikut di repositori.
+- Hanya untuk transkripsi: CMake dan compiler C/C++ (whisper.cpp dibangun otomatis oleh crate `whisper-rs`), plus file model Whisper format ggml, misalnya `ggml-base.bin` atau `ggml-small.bin` dari `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin` (unduhannya dialihkan ke CDN Hugging Face `*.hf.co`; diuji dengan `ggml-small.bin` sha256 `1be3a9b2…87b` dan `ggml-base.bin` sha256 `60ed5bc3…efe`). Pakai model multibahasa (tanpa `.en`) untuk bahasa Indonesia; `ggml-large-v3-turbo-q5_0.bin` (574 MB, sha256 diawali `394221709cd5ad1f`) lebih akurat untuk bahasa Indonesia daripada `ggml-small.bin`, sekitar 30 s untuk video 21 s di CPU 4 inti. File model diunduh terpisah dan tidak ikut di repositori.
 - Hanya untuk OCR PP-OCR (fitur `onnx`): ONNX Runtime seperti di bawah, plus `ch_PP-OCRv3_det_infer.onnx` dan `ch_PP-OCRv3_rec_infer.onnx`. Keduanya konversi ONNX dari PaddleOCR (Apache-2.0) oleh RapidAI, diambil dari paket PyPI `rapidocr_onnxruntime` (folder `rapidocr_onnxruntime/models/` di dalam wheel). Kamus huruf dibaca dari metadata model.
 - Hanya untuk OCR ocrs (fitur `ocr`): Rust 1.94 atau lebih baru (syarat crate `rten`), plus file model ocrs `text-detection.onnx` dan `text-recognition.onnx` dari bucket ocrs-models (`https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx`, lalu `text-recognition.onnx`). Tidak butuh pustaka native. ocrs hanya membaca huruf Latin.
 - Hanya untuk CAM++ (fitur `onnx`): `wespeaker_en_voxceleb_CAM++.onnx` (model WeSpeaker; salinan ONNX-nya ada di rilis v0.1.0 repositori thewh1teagle/pyannote-rs). Tanpa model ini `--diarize` memakai MFCC.
@@ -77,7 +77,8 @@ vbridge analyze video.mp4 -o hasil/ --diarize --num-speakers 2
 vbridge analyze video.mp4 -o hasil/ --sampler fixed
 
 # Dengan transkrip bahasa Indonesia (butuh build --features whisper)
-vbridge analyze video.mp4 -o hasil/ --whisper-model models/ggml-small.bin --language id
+vbridge analyze video.mp4 -o hasil/ --whisper-model models/ggml-large-v3-turbo-q5_0.bin --language id \
+  --whisper-prompt "Takaloka, Bojonegoro, Next.js, ChatGPT, AI, tech stack"
 
 # 2. Susun payload untuk Claude (ID model wajib diisi sendiri)
 vbridge pack hasil/ --model <id-model> -o hasil/payload.json \
@@ -93,6 +94,7 @@ Opsi `analyze`:
 |---|---|---|
 | `--sampler` | `adaptive` | `adaptive` (profil per shot, Fase 2) atau `fixed` (satu frame di tengah tiap segmen, Fase 1) |
 | `--long-side` | per profil | Sisi panjang frame dalam piksel, untuk semua frame; tanpa ini mode adaptive memakai ukuran per profil dan mode fixed 768. Video kecil tidak diperbesar |
+| `--whisper-prompt` | | Prompt awal Whisper (paling banyak 2000 karakter): kosakata yang sering salah dengar, misalnya nama merek, kota dan istilah teknis; hanya bersama `--whisper-model`, ikut kunci cache |
 | `--vad-model` | | `silero_vad.onnx`; tanpa ini dipakai VAD energi (fitur `onnx`) |
 | `--face-model` | | `version-RFB-320.onnx`; tanpa ini jumlah wajah tidak diketahui (fitur `onnx`) |
 | `--ocr-det-model`, `--ocr-rec-model` | | Model OCR, harus berpasangan; menyalakan OCR teks layar |
@@ -341,10 +343,10 @@ Gerbang 4 lolos untuk target di atas. Untuk video satu jam yang penuh ucapan ata
 ## Tes
 
 ```bash
-cargo test --workspace                                                # 388 tes (332 sampai kalibrasi, 56 dari Fase 4)
-cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 400 tes (tes model asli jalan bila variabel di bawah diisi)
-cargo test --workspace --features vbridge-core/ocr,vbridge-cli/ocr    # 392 tes
-cargo test --workspace --features vbridge-cli/whisper,vbridge-cli/onnx,vbridge-cli/ocr  # 409 tes
+cargo test --workspace                                                # 389 tes (333 sampai kalibrasi, 56 dari Fase 4)
+cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 401 tes (tes model asli jalan bila variabel di bawah diisi)
+cargo test --workspace --features vbridge-core/ocr,vbridge-cli/ocr    # 393 tes
+cargo test --workspace --features vbridge-cli/whisper,vbridge-cli/onnx,vbridge-cli/ocr  # 412 tes
 cargo clippy --workspace --all-targets --features vbridge-cli/whisper,vbridge-cli/onnx,vbridge-cli/ocr -- -D warnings
 cargo fmt --all --check
 ```
@@ -458,7 +460,7 @@ Ambang dissolve, latar polos dan kamera cepat dikalibrasi dengan Big Buck Bunny,
 
 | Gerbang | Putaran 1 | Putaran 2 | Putaran 3 (Whisper asli) |
 |---|---|---|---|
-| 1. Transkrip dan shot benar | Shot recall 0,77 (20/26), presisi 1,00. Transkrip belum diuji. | Shot recall 0,85 (22/26), presisi 1,00. Transkrip belum diuji (unduhan model diblokir). | Shot sama. Transkrip dengan `ggml-small.bin`: pidato JFK WER 0,00; rekaman rapat dua pembicara terbaca utuh, cap waktu dan label pembicara konsisten dengan isi (tidak ada acuan kata per kata, jadi tanpa WER); 8 dari 8 video tanpa ucapan tidak menghasilkan transkrip. Lolos untuk bahasa Inggris; bahasa Indonesia **belum teruji** karena tidak ada ucapan Indonesia di set uji (audio video-uji-1 hanya musik, Whisper `--language id` juga tidak menemukan ucapan). |
+| 1. Transkrip dan shot benar | Shot recall 0,77 (20/26), presisi 1,00. Transkrip belum diuji. | Shot recall 0,85 (22/26), presisi 1,00. Transkrip belum diuji (unduhan model diblokir). | Shot sama. Transkrip dengan `ggml-small.bin`: pidato JFK WER 0,00; rekaman rapat dua pembicara terbaca utuh, cap waktu dan label pembicara konsisten dengan isi (tidak ada acuan kata per kata, jadi tanpa WER); 8 dari 8 video tanpa ucapan tidak menghasilkan transkrip. Lolos untuk bahasa Inggris. Bahasa Indonesia (klip WhatsApp pengguna 21 s, 55 kata, teks acuan dari pengguna): bahasa terdeteksi otomatis, tanpa pengulangan atau kalimat karangan, WER `ggml-small` 0,40, `large-v3-turbo` 0,345, turbo dengan `--whisper-prompt` kosakata 0,31 (prompt itu memuat nama yang ada di teks acuan, jadi angka ini tidak independen). Hampir semua salah di istilah Inggris dan nama (`AI` → `EA`, `ChatGPT` → `CGPT`, `Bojonegoro` → `Bucun Negara`, `tech stack` → `tag-tag`); 3 dari 19 kata yang dihitung salah hanya beda ejaan dengan acuan (`Legends`, `portrait`, `thank`). Bahasa Indonesia jalan dengan makna terjaga, tetapi baru satu klip. |
 | 2. Token per menit turun, jawaban tetap benar | Fase 3 rata-rata 0,86 kali Fase 1. Benar: Fase 1 31/39, Fase 3 32/39. | Fase 3 rata-rata 0,89 kali Fase 1. Benar: Fase 1 31/39, Fase 3 36/39. | Fase 3 rata-rata 0,90 kali Fase 1, tertinggi 0,998. Dengan transkrip, 40 soal: Fase 1 33/40, Fase 3 **38/40**; soal isi Fase 3 18/18. Lolos. |
 | 3. Pertanyaan gerak dan teks layar | Fase 3 16/20, Fase 1 15/20. | Fase 3 17/20, Fase 1 15/20. | Fase 3 **18/20** (teks 7/8, gerak 11/12), Fase 1 15/20. Daftar file `ls` kini terbaca (frame terminal kosong tidak lagi jadi satu-satunya gambar). Masih salah: logo 3D Big Buck Bunny, arah mobil putih di kamera parkir. Lolos sebagian. |
 
@@ -474,7 +476,7 @@ Jawaban pembaca buta putaran 3 di `eval/pembaca-buta/answers_f1_r3.json` dan `an
 
 ## Yang belum
 
-- **Transkripsi bahasa Indonesia belum diuji** dengan ucapan asli; bahasa Inggris sudah (pidato dan rekaman rapat). Tes biasa memakai transcriber palsu; tes Whisper asli jalan bila `VBRIDGE_WHISPER_MODEL` diisi.
+- **Transkripsi bahasa Indonesia baru diuji dengan satu klip** (21 s, WER 0,31 sampai 0,40); istilah Inggris dan nama sering salah dengar, `--whisper-prompt` membantu sedikit. Bahasa Inggris sudah diuji (pidato dan rekaman rapat). Tes biasa memakai transcriber palsu; tes Whisper asli jalan bila `VBRIDGE_WHISPER_MODEL` diisi.
 - **Ambang dikalibrasi dengan 13 video asli saja**, 1 sampai 3 per jenis; belum ada ucapan bahasa Indonesia berlisensi bebas, talking head asli dengan suara sinkron, atau rekaman layar aplikasi grafis. VAD energi bisa menganggap musik yang berdenyut kuat sebagai ucapan; pakai Silero untuk rasio bicara yang lebih andal.
 - Tanpa `--face-model`, foto diam dengan narasi bisa terbaca `screen_recording` (gerak nol dan tepi padat); video talking head asli biasanya bergerak sedikit sehingga tidak kena aturan ini.
 - **Fase 4 belum diuji di perangkat sungguhan:** GPU (CUDA, Metal, Vulkan, DirectML), API Claude dan Gemini asli (hanya server palsu lokal; HTTPS ke API asli belum dicoba), dan Windows atau macOS (hanya kompilasi lintas platform). Rumus token gambar Gemini adalah perkiraan.

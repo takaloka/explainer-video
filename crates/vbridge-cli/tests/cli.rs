@@ -76,6 +76,21 @@ fn missing_video_is_reported_before_the_whisper_model_is_touched() {
 }
 
 #[test]
+fn whisper_prompt_needs_a_whisper_model() {
+    let out = tempfile::tempdir().unwrap();
+    let a = vbridge()
+        .args(["analyze"])
+        .arg(fixture("three_scenes.mp4"))
+        .args(["--whisper-prompt", "Takaloka, Bojonegoro", "-o"])
+        .arg(out.path())
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
+    assert!(stderr.contains("--whisper-prompt"), "{stderr}");
+    assert!(stderr.contains("--whisper-model"), "{stderr}");
+}
+
+#[test]
 fn pack_requires_model() {
     let out = tempfile::tempdir().unwrap();
     vbridge()

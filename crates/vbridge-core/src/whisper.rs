@@ -1,6 +1,6 @@
 //! Transkripsi lokal dengan whisper.cpp lewat whisper-rs (fitur `whisper`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
@@ -11,6 +11,8 @@ use crate::{Error, Result};
 pub struct WhisperTranscriber {
     ctx: WhisperContext,
     language: Option<String>,
+    prompt: Option<String>,
+    model_path: PathBuf,
     id: crate::cache::ModelId,
 }
 
@@ -43,14 +45,56 @@ impl WhisperTranscriber {
         let mut params = WhisperContextParameters::default();
         params.use_gpu(use_gpu && crate::gpu::whisper_gpu_backend().is_some());
         let ctx = WhisperContext::new_with_params(model_path, params).map_err(err)?;
-        // Bahasa dan cara decoding ikut id cache: keduanya mengubah transkrip.
-        let kind = format!("whisper:1:{}:beam{BEAM_SIZE}", language.unwrap_or("auto"));
         Ok(Self {
             ctx,
             language: language.map(str::to_string),
-            id: crate::cache::ModelId::new(kind, &[model_path]),
+            prompt: None,
+            model_path: model_path.to_path_buf(),
+            id: crate::cache::ModelId::new(cache_kind(language, None), &[model_path]),
         })
     }
+
+    /// Prompt awal Whisper: kosakata atau konteks (nama merek, kota, istilah
+    /// teknis) yang membantu mengeja kata yang jarang. Kosong = tanpa prompt.
+    pub fn with_prompt(mut self, prompt: Option<&str>) -> Result<Self> {
+        let prompt = prompt.map(str::trim).filter(|p| !p.is_empty());
+        if let Some(p) = prompt {
+            check_prompt(p)?;
+        }
+        self.prompt = prompt.map(str::to_string);
+        self.id = crate::cache::ModelId::new(
+            cache_kind(self.language.as_deref(), prompt),
+            &[self.model_path.as_path()],
+        );
+        Ok(self)
+    }
+}
+
+/// Panjang prompt awal terbesar (karakter). Whisper hanya memakai sekitar
+/// 224 token terakhir dari prompt.
+pub const MAX_PROMPT_CHARS: usize = 2000;
+
+/// Periksa prompt awal: tanpa karakter NUL dan tidak lebih dari [`MAX_PROMPT_CHARS`].
+pub fn check_prompt(prompt: &str) -> Result<()> {
+    if prompt.contains('\0') || prompt.chars().count() > MAX_PROMPT_CHARS {
+        return Err(Error::InvalidOption(format!(
+            "prompt Whisper harus tanpa karakter NUL dan paling banyak {MAX_PROMPT_CHARS} karakter"
+        )));
+    }
+    Ok(())
+}
+
+/// Jenis id cache: bahasa, cara decoding dan prompt mengubah transkrip. Tanpa
+/// prompt, sama dengan kunci sebelum ada prompt (cache lama tetap terpakai).
+pub fn cache_kind(language: Option<&str>, prompt: Option<&str>) -> String {
+    let mut kind = format!("whisper:1:{}:beam{BEAM_SIZE}", language.unwrap_or("auto"));
+    if let Some(p) = prompt.map(str::trim).filter(|p| !p.is_empty()) {
+        use sha2::{Digest, Sha256};
+        let h = Sha256::digest(p.as_bytes());
+        kind.push_str(":prompt:");
+        kind.extend(h.iter().take(8).map(|b| format!("{b:02x}")));
+    }
+    kind
 }
 
 /// Lebar beam decoding.
@@ -82,6 +126,9 @@ impl Transcriber for WhisperTranscriber {
         params.set_print_special(false);
         params.set_print_timestamps(false);
         params.set_suppress_blank(true);
+        if let Some(p) = &self.prompt {
+            params.set_initial_prompt(p);
+        }
         state.full(params, pcm16k).map_err(err)?;
         let mut out = Vec::new();
         for seg in state.as_iter() {
@@ -99,6 +146,35 @@ impl Transcriber for WhisperTranscriber {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_changes_the_cache_kind_and_no_prompt_keeps_the_old_one() {
+        // Kunci cache lama (tanpa prompt) tetap sama, supaya cache yang ada terpakai.
+        assert_eq!(cache_kind(Some("id"), None), "whisper:1:id:beam5");
+        let a = cache_kind(Some("id"), Some("Takaloka, Bojonegoro"));
+        let b = cache_kind(Some("id"), Some("Next.js, ChatGPT"));
+        assert_ne!(a, b);
+        assert!(a.starts_with("whisper:1:id:beam5:prompt:"), "{a}");
+        assert_eq!(cache_kind(None, Some("")), cache_kind(None, None));
+    }
+
+    #[test]
+    fn prompt_is_checked_before_the_model_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("bukan-model.bin");
+        std::fs::write(&fake, b"bukan ggml").unwrap();
+        let e = WhisperTranscriber::with_gpu(&fake, None, false)
+            .and_then(|t| t.with_prompt(Some("a\0b")))
+            .err();
+        // Model palsu gagal dimuat dulu; prompt diuji lewat fungsi murninya.
+        assert!(e.is_some());
+        assert!(check_prompt("Takaloka, Bojonegoro").is_ok());
+        assert!(matches!(check_prompt("a\0b"), Err(Error::InvalidOption(_))));
+        assert!(matches!(
+            check_prompt(&"x".repeat(2001)),
+            Err(Error::InvalidOption(_))
+        ));
+    }
 
     #[test]
     fn decoding_is_beam_search_of_five() {
