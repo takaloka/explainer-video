@@ -16,7 +16,9 @@ use crate::diarize::{
 };
 use crate::faces::{FaceDetector, FaceStats, face_stats};
 use crate::frames::{extract_frame, target_dims};
-use crate::ocr::{Deduped, FrameText, OcrLine, TextReader, clean_line, dedupe, ocr_candidate};
+use crate::ocr::{
+    Deduped, FrameText, OcrLine, TextReader, clean_line, dedupe, join_title_lines, ocr_candidate,
+};
 use crate::pipeline::{
     Analysis, AnalyzeOptions, Engines, LAST_FRAME_MARGIN_S, TranscriptStatus, clean_frames_dir,
     media_section, remove_old_timeline, write_timeline,
@@ -176,7 +178,13 @@ pub(crate) fn run(
 
     // Teks layar dari frame terpilih.
     let screen = match engines.ocr {
-        Some(reader) => read_screen_text(input, &info, out_dir, &frames_per_window, reader)?,
+        Some(reader) => {
+            let screen: Vec<bool> = windows
+                .iter()
+                .map(|w| profiles[shot_index(&visual.shots, w.shot_id)] == Profile::ScreenRecording)
+                .collect();
+            read_screen_text(input, &info, out_dir, &frames_per_window, &screen, reader)?
+        }
         None => Deduped {
             per_segment: vec![Vec::new(); windows.len()],
             persistent: Vec::new(),
@@ -469,11 +477,13 @@ pub const OCR_LONG_SIDE: u32 = 1280;
 
 /// Baca teks layar pada frame terpilih yang padat tepi, paling banyak 4 sekaligus,
 /// lalu buang yang berulang. Kotak diskalakan ke ukuran tampilan video.
+/// Di luar segmen rekaman layar (`screen[i]`), judul beberapa baris digabung.
 fn read_screen_text(
     input: &Path,
     info: &MediaInfo,
     out_dir: &Path,
     frames: &[Vec<FrameRef>],
+    screen: &[bool],
     reader: &dyn TextReader,
 ) -> Result<Deduped> {
     let jobs: Vec<(usize, usize, &FrameRef)> = frames
@@ -526,6 +536,11 @@ fn read_screen_text(
                 })
             })
             .collect();
+        let lines = if screen.get(i).copied().unwrap_or(false) {
+            lines
+        } else {
+            join_title_lines(lines)
+        };
         Ok(Some(FrameText {
             t_s: f.t_s,
             segment: i,

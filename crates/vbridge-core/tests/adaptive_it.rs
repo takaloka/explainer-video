@@ -420,6 +420,47 @@ fn ocr_text_is_deduplicated_and_scaled_to_video_pixels() {
     assert_eq!(all[0].t_s, tl.segments[0].frames[0].t_s);
 }
 
+/// Pembaca OCR palsu: judul dua baris bertumpuk di tengah gambar.
+struct TitleOcr;
+
+impl vbridge_core::ocr::TextReader for TitleOcr {
+    fn read(&self, rgb: &image::RgbImage) -> Result<Vec<vbridge_core::ocr::OcrLine>> {
+        let (w, h) = rgb.dimensions();
+        let line = |text: &str, x0: u32, x1: u32, y0: u32| vbridge_core::ocr::OcrLine {
+            text: text.into(),
+            bbox: [
+                x0 * w / 100,
+                y0 * h / 100,
+                x1 * w / 100,
+                (y0 + 10) * h / 100,
+            ],
+        };
+        Ok(vec![
+            line("Diskon 50%", 35, 65, 40),
+            line("hari ini saja", 30, 70, 51),
+        ])
+    }
+}
+
+#[test]
+fn stacked_title_lines_are_read_as_one_line() {
+    let (a, _o) = run(
+        "promo.mp4",
+        &Engines {
+            ocr: Some(&TitleOcr),
+            ..Engines::default()
+        },
+    );
+    let all: Vec<&str> = a
+        .timeline
+        .segments
+        .iter()
+        .flat_map(|s| &s.on_screen_text)
+        .map(|t| t.text.as_str())
+        .collect();
+    assert_eq!(all, ["Diskon 50% hari ini saja"]);
+}
+
 #[test]
 fn flat_frames_are_not_read() {
     let ocr = FakeOcr {

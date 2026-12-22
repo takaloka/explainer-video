@@ -52,6 +52,65 @@ pub const PERSISTENT_MIN_FRAMES: usize = 4;
 /// sama (jam, skor, penghitung) dicatat paling banyak sekian kali.
 pub const COUNTER_MAX: usize = 5;
 
+/// Jarak tegak terbesar antara dua baris satu blok, relatif tinggi baris.
+pub const TITLE_GAP: f32 = 0.6;
+/// Selisih titik tengah mendatar terbesar, relatif lebar baris yang lebih lebar.
+pub const TITLE_CENTER: f32 = 0.15;
+/// Rasio tinggi baris terbesar dalam satu blok.
+pub const TITLE_HEIGHT_RATIO: f32 = 1.6;
+
+/// Gabungkan baris yang bertumpuk rapat dan rata tengah (judul beberapa
+/// baris) menjadi satu baris, berurutan dari atas. Baris lain tetap.
+/// Dipakai di luar rekaman layar: baris terminal rata kiri tidak digabung.
+pub fn join_title_lines(lines: Vec<OcrLine>) -> Vec<OcrLine> {
+    let n = lines.len();
+    let mut by_y: Vec<usize> = (0..n).collect();
+    by_y.sort_by_key(|&i| (lines[i].bbox[1], lines[i].bbox[0]));
+    let h = |b: [u32; 4]| (b[3].saturating_sub(b[1])).max(1) as f32;
+    let w = |b: [u32; 4]| (b[2].saturating_sub(b[0])).max(1) as f32;
+    let cx = |b: [u32; 4]| (b[0] + b[2]) as f32 / 2.0;
+    // Tiap blok: indeks baris dari atas ke bawah.
+    let mut blocks: Vec<Vec<usize>> = Vec::new();
+    for i in by_y {
+        let b = lines[i].bbox;
+        let host = blocks.iter_mut().find(|blk| {
+            let a = lines[*blk.last().unwrap()].bbox;
+            let (ha, hb) = (h(a), h(b));
+            let gap = b[1] as f32 - a[3] as f32;
+            gap >= -0.3 * ha.min(hb)
+                && gap <= TITLE_GAP * ha.min(hb)
+                && ha.max(hb) / ha.min(hb) <= TITLE_HEIGHT_RATIO
+                && (cx(a) - cx(b)).abs() <= TITLE_CENTER * w(a).max(w(b))
+        });
+        match host {
+            Some(blk) => blk.push(i),
+            None => blocks.push(vec![i]),
+        }
+    }
+    blocks.sort_by_key(|blk| *blk.iter().min().unwrap());
+    blocks
+        .into_iter()
+        .map(|blk| {
+            let text = blk
+                .iter()
+                .map(|&i| lines[i].text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut bbox = lines[blk[0]].bbox;
+            for &i in &blk[1..] {
+                let o = lines[i].bbox;
+                bbox = [
+                    bbox[0].min(o[0]),
+                    bbox[1].min(o[1]),
+                    bbox[2].max(o[2]),
+                    bbox[3].max(o[3]),
+                ];
+            }
+            OcrLine { text, bbox }
+        })
+        .collect()
+}
+
 /// Apakah frame abu-abu ini perlu dibaca OCR: ada petak (kisi 4×4) yang
 /// tepi tajamnya cukup padat, seperti teks.
 pub fn ocr_candidate(gray: &[u8], w: usize, h: usize) -> bool {
@@ -362,6 +421,41 @@ mod tests {
 
     fn texts(v: &[ScreenText]) -> Vec<(f64, &str)> {
         v.iter().map(|s| (s.t_s, s.text.as_str())).collect()
+    }
+
+    fn boxed(t: &str, bbox: [u32; 4]) -> OcrLine {
+        OcrLine {
+            text: t.to_string(),
+            bbox,
+        }
+    }
+
+    #[test]
+    fn stacked_centered_title_lines_become_one_line() {
+        // Video asli video-uji-1: judul tiga baris di tengah layar.
+        let lines = vec![
+            boxed("Judul", [433, 853, 636, 896]),
+            boxed("tiga baris", [334, 894, 749, 936]),
+            boxed("di tengah?", [342, 934, 733, 977]),
+            boxed("takaloka", [40, 60, 200, 90]),
+        ];
+        let got = join_title_lines(lines);
+        let t: Vec<&str> = got.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(t, ["Judul tiga baris di tengah?", "takaloka"]);
+        assert_eq!(got[0].bbox, [334, 853, 749, 977]);
+    }
+
+    #[test]
+    fn left_aligned_lines_and_far_lines_stay_apart() {
+        // Terminal: rata kiri, lebar beda. Teks bawah jauh dari judul.
+        let lines = vec![
+            boxed("$ cat README.md", [10, 100, 300, 120]),
+            boxed("# vbridge: bridge video ke token", [10, 122, 620, 142]),
+            boxed("Judul", [300, 100, 420, 140]),
+            boxed("teks penutup!", [280, 600, 440, 640]),
+        ];
+        let got = join_title_lines(lines.clone());
+        assert_eq!(got, lines);
     }
 
     #[test]
