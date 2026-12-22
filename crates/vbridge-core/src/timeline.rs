@@ -139,6 +139,17 @@ pub struct FrameRef {
     pub reason: String,
 }
 
+/// Satu baris teks layar hasil OCR (mode adaptive, Fase 3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScreenText {
+    /// Waktu frame tempat teks pertama kali terbaca.
+    #[serde(serialize_with = "ser::r3")]
+    pub t_s: f64,
+    pub text: String,
+    /// Kotak `[x0, y0, x1, y1]` dalam piksel ukuran tampilan video.
+    pub bbox: [u32; 4],
+}
+
 /// Jendela waktu hasil pemecahan shot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Window {

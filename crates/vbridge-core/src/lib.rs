@@ -9,6 +9,7 @@ pub mod error;
 pub mod faces;
 pub mod frames;
 pub mod motion;
+pub mod ocr;
 #[cfg(feature = "onnx")]
 pub mod onnx;
 pub mod pack;
