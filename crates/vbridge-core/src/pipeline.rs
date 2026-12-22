@@ -228,6 +228,8 @@ fn analyze_fixed(
             shot_id: w.shot_id,
             profile: None,
             features: None,
+            camera: None,
+            objects_motion: None,
             frames: vec![frame],
             transcript,
         })

@@ -149,7 +149,7 @@ fn adaptive_is_the_default_and_budget_pack_reports_tokens() {
     let stdout = String::from_utf8_lossy(&a.get_output().stdout).to_string();
     assert!(stdout.contains("profil dominan action"), "{stdout}");
     let tl = timeline(out.path());
-    assert_eq!(tl["version"], "0.2");
+    assert_eq!(tl["version"], "0.3");
     assert_eq!(tl["segments"][0]["profile"], "action");
 
     let payload = out.path().join("payload.json");
@@ -268,17 +268,6 @@ fn onnxruntime_without_a_model_is_rejected() {
     assert!(stderr.contains("--vad-model"), "{stderr}");
 }
 
-fn tokens_per_min(stdout: &str) -> f64 {
-    let before = stdout.split(" token per menit").next().unwrap();
-    before
-        .rsplit(' ')
-        .next()
-        .unwrap()
-        .replace(',', "")
-        .parse()
-        .unwrap()
-}
-
 fn analyze_and_pack(video: &str, sampler: &str, pack_args: &[&str]) -> String {
     let out = tempfile::tempdir().unwrap();
     vbridge()
@@ -306,10 +295,34 @@ fn adaptive_pack_defaults_to_phase1_cost() {
     let fixed = analyze_and_pack("pan.mp4", "fixed", &[]);
     assert!(adaptive.contains("setara Fase 1"), "{adaptive}");
     assert!(!fixed.contains("anggaran"), "{fixed}");
+    // Gambar tidak pernah lebih mahal dari Fase 1; teks Fase 3 (kalimat gerak)
+    // ditambahkan di atasnya.
     assert!(
-        tokens_per_min(&adaptive) <= tokens_per_min(&fixed),
+        image_tokens(&adaptive) <= image_tokens(&fixed),
         "{adaptive}\n{fixed}"
     );
+    assert!(
+        text_tokens(&adaptive) > text_tokens(&fixed),
+        "{adaptive}\n{fixed}"
+    );
+}
+
+fn tokens_after(stdout: &str, label: &str) -> u64 {
+    let rest = stdout.split(label).nth(1).unwrap();
+    rest.trim_start()
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn image_tokens(stdout: &str) -> u64 {
+    tokens_after(stdout, "perkiraan token: gambar")
+}
+
+fn text_tokens(stdout: &str) -> u64 {
+    tokens_after(stdout, ", teks")
 }
 
 #[test]

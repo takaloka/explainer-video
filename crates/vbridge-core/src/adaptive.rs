@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::audio::{SILENCE_DBFS, extract_pcm16k, peak_dbfs};
+use crate::camera::{MotionSample, MotionText, describe as describe_motion};
 use crate::faces::{FaceDetector, FaceStats, face_stats};
 use crate::frames::{extract_frame, target_dims};
 use crate::pipeline::{
@@ -25,7 +26,7 @@ use crate::timeline::{
 };
 use crate::transcribe::TranscriptSegment;
 use crate::vad::{EnergyVad, SpeechSpan, VoiceDetector, rms_dbfs, speech_ratio};
-use crate::visual::{FrameStat, proxy_stats, shot_visual};
+use crate::visual::{FrameStat, proxy_dims, proxy_stats, shot_visual};
 use crate::{Error, Result};
 
 /// Hasil jalur audio.
@@ -123,13 +124,37 @@ pub(crate) fn run(
     }
     extract_all(input, info.video_stream, &jobs)?;
 
+    // Kalimat gerak per segmen dari gerak global proxy.
+    let (pw, ph) = proxy_dims(&info);
+    let samples: Vec<MotionSample> = visual
+        .stats
+        .iter()
+        .filter_map(|f| f.motion.map(|m| MotionSample { t_s: f.t_s, m }))
+        .collect();
+    let motion: Vec<MotionText> = windows
+        .iter()
+        .map(|win| {
+            let screen =
+                profiles[shot_index(&visual.shots, win.shot_id)] == Profile::ScreenRecording;
+            describe_motion(
+                &samples,
+                win.start_s,
+                win.end_s,
+                pw as usize,
+                ph as usize,
+                screen,
+            )
+        })
+        .collect();
+
     let per_window = assign_transcript(&windows, &audio.transcript);
     let segments = windows
         .iter()
         .zip(frames_per_window)
         .zip(per_window)
+        .zip(motion)
         .enumerate()
-        .map(|(i, ((win, frames), transcript))| {
+        .map(|(i, (((win, frames), transcript), motion))| {
             let si = shot_index(&visual.shots, win.shot_id);
             let f = &features[si];
             Segment {
@@ -144,6 +169,8 @@ pub(crate) fn run(
                     text_density: f.visual.text_density,
                     speech_ratio: f.speech_ratio,
                 }),
+                camera: motion.camera,
+                objects_motion: motion.objects,
                 frames,
                 transcript,
             }

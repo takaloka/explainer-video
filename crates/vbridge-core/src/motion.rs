@@ -29,7 +29,8 @@ pub struct GlobalMotion {
     pub scale: f32,
     /// Putaran konten, radian (positif = searah jarum jam di layar).
     pub rot: f32,
-    /// Porsi blok bertekstur yang ikut model, 0..1 (0 = tidak bisa diukur).
+    /// Porsi blok bertekstur yang tercocokkan dan ikut model, 0..1
+    /// (0 = tidak bisa diukur, misalnya frame rata).
     pub valid: f32,
     pub local: Option<LocalMotion>,
 }
@@ -52,6 +53,10 @@ const BLOCK: usize = 12;
 const STEP: usize = 8;
 /// Simpangan baku minimal agar blok dianggap bertekstur.
 const MIN_STD: f32 = 6.0;
+/// Nilai eigen terkecil tensor struktur per piksel (Shi-Tomasi) minimal:
+/// blok dengan tepi satu arah saja (tepi bar, gradasi) tidak bisa memberi
+/// gerak dua arah (masalah aperture) dan dilewati.
+const MIN_CORNER: f32 = 4.0;
 /// Jangkauan cari per blok di sekitar geser global (piksel).
 const BLOCK_SEARCH: i32 = 5;
 /// Jangkauan cari geser global di tingkat paling kasar (÷4).
@@ -71,13 +76,11 @@ pub fn estimate(prev: &[u8], cur: &[u8], w: usize, h: usize) -> GlobalMotion {
 
     // Blok bertekstur.
     let mut blocks: Vec<(usize, usize)> = Vec::new();
-    let mut total = 0usize;
     let mut y = 2;
     while y + BLOCK + 2 <= h {
         let mut x = 2;
         while x + BLOCK + 2 <= w {
-            total += 1;
-            if block_std(&a0, w, x, y) >= MIN_STD {
+            if block_std(&a0, w, x, y) >= MIN_STD && corner_strength(&a0, w, x, y) >= MIN_CORNER {
                 blocks.push((x, y));
             }
             x += STEP;
@@ -131,7 +134,7 @@ pub fn estimate(prev: &[u8], cur: &[u8], w: usize, h: usize) -> GlobalMotion {
         dy: ty,
         scale: (a * a + b * b).sqrt(),
         rot: b.atan2(a),
-        valid: n_in as f32 / total.max(1) as f32,
+        valid: n_in as f32 / vecs.len() as f32,
         local,
     }
 }
@@ -148,6 +151,25 @@ fn block_std(img: &[f32], w: usize, x: usize, y: usize) -> f32 {
     let n = (BLOCK * BLOCK) as f32;
     let mean = s / n;
     (s2 / n - mean * mean).max(0.0).sqrt()
+}
+
+/// Nilai eigen terkecil tensor struktur blok, dibagi jumlah piksel.
+fn corner_strength(img: &[f32], w: usize, x: usize, y: usize) -> f32 {
+    let (mut sxx, mut syy, mut sxy) = (0.0f32, 0.0f32, 0.0f32);
+    for yy in y..y + BLOCK {
+        for xx in x..x + BLOCK {
+            let p = img[yy * w + xx];
+            let gx = img[yy * w + xx + 1] - p;
+            let gy = img[(yy + 1) * w + xx] - p;
+            sxx += gx * gx;
+            syy += gy * gy;
+            sxy += gx * gy;
+        }
+    }
+    let n = (BLOCK * BLOCK) as f32;
+    let (a, b, c) = (sxx / n, syy / n, sxy / n);
+    let half = (a + b) / 2.0;
+    half - (((a - b) / 2.0).powi(2) + c * c).sqrt()
 }
 
 fn median(v: &mut [f32]) -> f32 {
@@ -295,6 +317,11 @@ fn match_block(
     let inside = |bx: i32, by: i32| {
         bx >= 0 && by >= 0 && bx as usize + BLOCK <= w && by as usize + BLOCK <= h
     };
+    // Blok yang menurut geser global keluar dari frame tidak bisa dicocokkan:
+    // isinya sudah tidak tampak, jadi cocokan terbaiknya pasti keliru.
+    if !inside(x as i32 + gx, y as i32 + gy) {
+        return None;
+    }
     let r = BLOCK_SEARCH;
     let mut costs = vec![f32::INFINITY; ((2 * r + 1) * (2 * r + 1)) as usize];
     let idx = |dx: i32, dy: i32| ((dy + r) * (2 * r + 1) + (dx + r)) as usize;
@@ -532,6 +559,54 @@ mod tests {
         let b = frame(0.0, 0.0, 1.0, r);
         let m = estimate(&a, &b, W, H);
         assert!((m.rot - r).abs() < 0.006, "{m:?}");
+    }
+
+    #[test]
+    fn pan_does_not_invent_an_object_at_the_edge() {
+        for d in [-6.0, 6.0, -14.0] {
+            let a = frame(0.0, 0.0, 1.0, 0.0);
+            let b = frame(d, 0.0, 1.0, 0.0);
+            let m = estimate(&a, &b, W, H);
+            assert!(m.local.is_none(), "d={d} {m:?}");
+        }
+    }
+
+    #[test]
+    fn mostly_flat_frame_with_texture_is_still_valid() {
+        // Hanya pita atas 30 px bertekstur, sisanya rata (seperti bar warna).
+        let flatten = |mut f: Vec<u8>| {
+            for p in f.iter_mut().skip(30 * W) {
+                *p = 128;
+            }
+            f
+        };
+        let a = flatten(frame(0.0, 0.0, 1.0, 0.0));
+        let b = flatten(frame(-5.0, 0.0, 1.0, 0.0));
+        let m = estimate(&a, &b, W, H);
+        assert!((m.dx + 5.0).abs() < 0.3, "{m:?}");
+        assert!(m.valid > 0.5, "{m:?}");
+    }
+
+    #[test]
+    fn straight_edges_do_not_fake_vertical_motion() {
+        // Bar warna rata tegak (tepi 1D, seperti testsrc) dan satu pita
+        // gradasi mendatar; konten bergeser 8 px ke kiri saja.
+        let scene = |x: f32, y: f32| -> f32 {
+            if (55.0..75.0).contains(&y) {
+                // Gradasi mendatar halus, sama di setiap baris.
+                return ((x + 100.0) * 0.8).rem_euclid(255.0);
+            }
+            let bar = ((x + 1000.0) / 37.0).floor() as i32;
+            [30.0, 200.0, 90.0, 160.0, 240.0][bar.rem_euclid(5) as usize]
+        };
+        let render_at = |off: f32| -> Vec<u8> {
+            (0..W * H)
+                .map(|i| scene((i % W) as f32 + off, (i / W) as f32) as u8)
+                .collect()
+        };
+        let m = estimate(&render_at(0.0), &render_at(8.0), W, H);
+        assert!((m.dx + 8.0).abs() < 0.3, "{m:?}");
+        assert!(m.dy.abs() < 0.3, "{m:?}");
     }
 
     #[test]

@@ -186,13 +186,17 @@ fn assemble(
 
     let mut frame_index = 0usize;
     for seg in &timeline.segments {
-        push_text(
-            &mut content,
-            format!(
-                "[{:.3} s sampai {:.3} s] segmen {}, shot {}",
-                seg.start_s, seg.end_s, seg.id, seg.shot_id
-            ),
+        let mut header = format!(
+            "[{:.3} s sampai {:.3} s] segmen {}, shot {}",
+            seg.start_s, seg.end_s, seg.id, seg.shot_id
         );
+        if let Some(c) = &seg.camera {
+            header.push_str(&format!("\nKamera: {c}"));
+        }
+        if let Some(o) = &seg.objects_motion {
+            header.push_str(&format!("\nGerak objek: {o}"));
+        }
+        push_text(&mut content, header);
         for frame in &seg.frames {
             let c = choice.get(frame_index).copied().unwrap_or(Choice::Drop);
             frame_index += 1;
@@ -773,6 +777,33 @@ mod tests {
         assert_eq!(stats.images_dropped, 0);
         assert_eq!(stats.image_tokens_est, 3 * 2);
         assert!(stats.text_tokens_est > 0);
+    }
+
+    fn texts(body: &Value) -> Vec<String> {
+        body["messages"][0]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["text"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    #[test]
+    fn camera_text_is_in_the_segment_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tl = timeline_with_frames(dir.path());
+        tl.segments[1].camera = Some("statis, lalu zoom in pelan".into());
+        tl.segments[1].objects_motion = Some("ada objek bergerak di kanan frame".into());
+        let (body, _) = build_claude_request(&tl, dir.path(), &opts(100)).unwrap();
+        let t = texts(&body);
+        let header = t.iter().find(|x| x.contains("segmen 1")).unwrap();
+        assert!(
+            header.ends_with("\nKamera: statis, lalu zoom in pelan\nGerak objek: ada objek bergerak di kanan frame"),
+            "{header}"
+        );
+        // Segmen lain tanpa bidang gerak tidak mendapat baris kosong.
+        let h0 = t.iter().find(|x| x.contains("segmen 0")).unwrap();
+        assert!(!h0.contains("Kamera"), "{h0}");
     }
 
     #[test]

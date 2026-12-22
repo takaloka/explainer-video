@@ -28,6 +28,8 @@ pub struct FrameStat {
     pub hash: u64,
     /// Porsi piksel bertepi tajam, 0..1.
     pub edges: f32,
+    /// Gerak global dari frame proxy sebelumnya (frame pertama `None`).
+    pub motion: Option<crate::motion::GlobalMotion>,
 }
 
 /// Fitur visual satu shot.
@@ -158,6 +160,9 @@ pub fn proxy_stats(path: &Path, info: &MediaInfo) -> Result<Vec<FrameStat>> {
                 diff: prev.as_deref().map_or(0.0, |p| mean_abs_diff(p, frame)),
                 hash: dhash(frame, w, h),
                 edges: edge_density(frame, w, h),
+                motion: prev
+                    .as_deref()
+                    .map(|p| crate::motion::estimate(p, frame, w, h)),
             });
             match prev.as_mut() {
                 Some(p) => p.copy_from_slice(frame),
@@ -204,6 +209,7 @@ mod tests {
             diff,
             hash: 0,
             edges,
+            motion: None,
         }
     }
 

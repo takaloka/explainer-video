@@ -230,6 +230,27 @@ fn recipe(name: &str) -> Vec<&'static str> {
             "-i",
             "color=c=navy:size=320x240:rate=25:duration=4,drawtext=font=Sans:fontsize=40:fontcolor=yellow:x=20+40*sin(t*6):y=60:text='PROMO %{eif\\:floor(t*3)\\:d}',drawtext=font=Sans:fontsize=24:fontcolor=white:x=10:y=160+20*sin(t*5):text='Diskon besar hari ini'",
         ],
+        // Fase 3: tekstur acak tetap (hash X,Y), jendela 480x270 diam.
+        "static_texture.mp4" => vec![
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=gray:size=960x540:rate=25:duration=4,geq=lum='mod(X*X*31+Y*Y*17+X*Y*7\\,255)':cb=128:cr=128,boxblur=2,crop=480:270:x=240:y=135",
+        ],
+        // Fase 3: jendela bergerak ke kanan 60 px/s (0,125 lebar/s) di atas tekstur tetap.
+        "pan_right.mp4" => vec![
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=gray:size=960x540:rate=25:duration=4,geq=lum='mod(X*X*31+Y*Y*17+X*Y*7\\,255)':cb=128:cr=128,boxblur=2,crop=480:270:x='100+60*t':y=135",
+        ],
+        // Fase 3: zoom in ke pusat, skala 1 + 0,08·t (ln ≈ 0,07/s).
+        "zoom_in.mp4" => vec![
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=gray:size=960x540:rate=25:duration=4,geq=lum='mod(X*X*31+Y*Y*17+X*Y*7\\,255)':cb=128:cr=128,boxblur=2,zoompan=z='1+0.08*on/25':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=480x270:fps=25",
+        ],
         other => panic!("fixture tidak dikenal: {other}"),
     };
     a.extend_from_slice(X264);

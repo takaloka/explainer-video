@@ -89,7 +89,7 @@ fn fixed_mode_is_unchanged() {
 fn adaptive_three_scenes_are_music_with_one_frame_each() {
     let (a, out) = run("three_scenes.mp4", &Engines::default());
     let tl = &a.timeline;
-    assert_eq!(tl.version, "0.2");
+    assert_eq!(tl.version, "0.3");
     assert_eq!(tl.segments.len(), 3);
     // Sinus 440 Hz stabil tanpa ucapan dan gambar tanpa teks yang berubah: musik.
     assert_eq!(profiles(tl), vec![Profile::Music; 3]);
@@ -336,4 +336,39 @@ fn fixed_long_side_overrides_profile_sizes() {
             .flat_map(|s| &s.frames)
             .all(|f| (f.w, f.h) == (160, 120))
     );
+}
+
+fn cameras(tl: &Timeline) -> Vec<Option<String>> {
+    tl.segments.iter().map(|s| s.camera.clone()).collect()
+}
+
+#[test]
+fn static_video_says_static() {
+    let (a, _o) = run("static_texture.mp4", &Engines::default());
+    assert_eq!(cameras(&a.timeline), vec![Some("statis".to_string())]);
+    assert_eq!(a.timeline.segments[0].objects_motion, None);
+}
+
+#[test]
+fn pan_video_says_pan_right() {
+    let (a, _o) = run("pan_right.mp4", &Engines::default());
+    assert_eq!(
+        cameras(&a.timeline),
+        vec![Some("geser ke kanan".to_string())]
+    );
+    assert_eq!(a.timeline.segments[0].objects_motion, None);
+}
+
+#[test]
+fn fast_testsrc_pan_says_fast_pan_right() {
+    let (a, _o) = run("pan.mp4", &Engines::default());
+    let cam = a.timeline.segments[0].camera.clone().unwrap_or_default();
+    assert!(cam.starts_with("geser ke kanan cepat"), "{cam}");
+}
+
+#[test]
+fn zoom_video_says_zoom_in() {
+    let (a, _o) = run("zoom_in.mp4", &Engines::default());
+    assert_eq!(cameras(&a.timeline), vec![Some("zoom in".to_string())]);
+    assert_eq!(a.timeline.segments[0].objects_motion, None);
 }

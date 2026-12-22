@@ -11,8 +11,9 @@ use crate::transcribe::TranscriptSegment;
 
 /// Versi skema timeline mode fixed (Fase 1). Naikkan setiap kali skema berubah.
 pub const SCHEMA_VERSION: &str = "0.1";
-/// Versi skema timeline mode adaptive (Fase 2): menambah profil dan fitur.
-pub const SCHEMA_VERSION_ADAPTIVE: &str = "0.2";
+/// Versi skema timeline mode adaptive: 0.2 (Fase 2) menambah profil dan
+/// fitur; 0.3 (Fase 3) menambah gerak kamera dan objek, teks layar, pembicara.
+pub const SCHEMA_VERSION_ADAPTIVE: &str = "0.3";
 
 /// Shot lebih panjang dari ini dipecah menjadi beberapa segmen.
 pub const DEFAULT_MAX_SEGMENT_S: f64 = 30.0;
@@ -94,6 +95,12 @@ pub struct Segment {
     /// Fitur shot-nya (mode adaptive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub features: Option<SegmentFeatures>,
+    /// Kalimat gerak kamera (mode adaptive, Fase 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
+    /// Kalimat gerak objek (mode adaptive, Fase 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub objects_motion: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<FrameRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
