@@ -1,0 +1,123 @@
+{
+ "rows": [
+  {
+   "id": "bbb",
+   "split": "calib",
+   "cuts": "6/6 (+0 salah)",
+   "profile": "cinematic",
+   "camera": "0-12:ok 16-23:ok 23-32:ok 48-56:ok",
+   "text": "1/2 (3 baris)",
+   "tpm": "1927 -> 1738"
+  },
+  {
+   "id": "chrome",
+   "split": "calib",
+   "cuts": "7/9 (+0 salah)",
+   "profile": "action",
+   "camera": "",
+   "text": "2/2 (1 baris)",
+   "tpm": "2814 -> 2798"
+  },
+  {
+   "id": "classroom",
+   "split": "calib",
+   "cuts": "0/0 (+0 salah)",
+   "profile": "cinematic",
+   "camera": "0-16:ok 16-33:ok",
+   "text": "- (0 baris)",
+   "tpm": "1813 -> 1752"
+  },
+  {
+   "id": "headpose",
+   "split": "calib",
+   "cuts": "0/0 (+0 salah)",
+   "profile": "cinematic",
+   "faces": "2 (kunci 2)",
+   "camera": "0-30:wrong 30-60:ok",
+   "text": "- (0 baris)",
+   "tpm": "991 -> 978"
+  },
+  {
+   "id": "store-aisle",
+   "split": "calib",
+   "cuts": "0/0 (+0 salah)",
+   "profile": "cinematic",
+   "camera": "0-20:ok 20-40:ok 40-60:ok",
+   "text": "- (0 baris)",
+   "tpm": "1276 -> 1227"
+  },
+  {
+   "id": "screencast",
+   "split": "calib",
+   "cuts": "0/0 (+0 salah)",
+   "profile": "screen_recording",
+   "camera": "",
+   "text": "5/5 (93 baris)",
+   "tpm": "1956 -> 1937"
+  },
+  {
+   "id": "talk-2spk",
+   "split": "calib",
+   "cuts": "0/0 (+0 salah)",
+   "profile": "cinematic",
+   "faces": "2 (kunci 2)",
+   "speakers": "2 (kunci 2)",
+   "camera": "0-30:ok",
+   "text": "- (0 baris)",
+   "tpm": "1064 -> 672"
+  },
+  {
+   "id": "driver",
+   "split": "holdout",
+   "cuts": "3/4 (+0 salah)",
+   "profile": "cinematic",
+   "camera": "0-27:ok 27-42:ok 42-59:ok",
+   "text": "- (0 baris)",
+   "tpm": "1908 -> 1865"
+  },
+  {
+   "id": "face-walking",
+   "split": "holdout",
+   "cuts": "0/0 (+0 salah)",
+   "profile": "cinematic",
+   "camera": "0-30:ok 30-60:ok",
+   "text": "- (0 baris)",
+   "tpm": "992 -> 971"
+  },
+  {
+   "id": "person-bicycle-car",
+   "split": "holdout",
+   "cuts": "0/0 (+0 salah)",
+   "profile": "cinematic",
+   "camera": "0-27:ok 27-54:ok",
+   "text": "- (0 baris)",
+   "tpm": "1105 -> 1103"
+  },
+  {
+   "id": "talk-jfk",
+   "split": "holdout",
+   "cuts": "0/0 (+0 salah)",
+   "profile": "talking_head",
+   "faces": "1 (kunci 1)",
+   "speakers": "1 (kunci 1)",
+   "camera": "0-11:ok",
+   "text": "- (0 baris)",
+   "tpm": "2902 -> 1778"
+  }
+ ],
+ "summary": {
+  "cut_precision": 1.0,
+  "cut_recall": 0.846,
+  "profile_ok": "13/13",
+  "camera": {
+   "ok": 23,
+   "wrong": 1,
+   "unknown": 2
+  },
+  "text_hits": "11/12",
+  "faces_ok": "4/4",
+  "speakers_ok": "2/2",
+  "tpm_ratio_max": 0.998,
+  "tpm_ratio_mean": 0.89
+ }
+}
