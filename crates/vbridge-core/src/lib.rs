@@ -4,10 +4,14 @@ pub mod audio;
 pub mod cmd;
 pub mod error;
 pub mod frames;
+#[cfg(feature = "onnx")]
+pub mod onnx;
 pub mod pack;
 pub mod pipeline;
 pub mod probe;
 pub mod shots;
+#[cfg(feature = "onnx")]
+pub mod silero;
 pub mod timeline;
 pub mod transcribe;
 pub mod vad;

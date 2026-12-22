@@ -23,6 +23,8 @@ pub enum Error {
     Transcription(String),
     #[error("tidak ada jalur video di {0}")]
     NoVideoStream(PathBuf),
+    #[error("model ONNX: {0}")]
+    Model(String),
     #[error("file tidak ditemukan: {0}")]
     NotFound(PathBuf),
 }

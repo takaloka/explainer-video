@@ -20,3 +20,4 @@ whisper-rs = "0.16"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 assert_cmd = "2.2"
 tempfile = "3"
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic", "std"] }
