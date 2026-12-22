@@ -11,6 +11,7 @@ pub mod pack;
 pub mod pipeline;
 pub mod probe;
 pub mod profile;
+pub mod sampler;
 pub mod shots;
 #[cfg(feature = "onnx")]
 pub mod silero;
