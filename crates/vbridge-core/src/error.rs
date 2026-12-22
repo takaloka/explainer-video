@@ -27,6 +27,8 @@ pub enum Error {
     Model(String),
     #[error("file tidak ditemukan: {0}")]
     NotFound(PathBuf),
+    #[error("API model: {0}")]
+    Api(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

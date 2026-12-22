@@ -537,6 +537,7 @@ fn run(cli: Cli) -> Result<()> {
                 prompt,
                 max_tokens,
                 max_images,
+                target: vbridge_core::pack::Target::Claude,
             };
             // Timeline adaptive (ada profil) mendapat anggaran bawaan setara Fase 1;
             // timeline Fase 1 tetap dikemas seperti dulu.

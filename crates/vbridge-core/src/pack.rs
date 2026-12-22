@@ -14,6 +14,67 @@ use crate::{Error, Result};
 /// Batas gambar per permintaan untuk model berkonteks 200 ribu token.
 pub const DEFAULT_MAX_IMAGES: usize = 100;
 
+/// Model tujuan payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Target {
+    /// Claude Messages API (`POST /v1/messages`).
+    #[default]
+    Claude,
+    /// Gemini API (`models/<model>:generateContent`).
+    Gemini,
+}
+
+/// Token Gemini per gambar kecil atau per petak 768x768.
+pub const GEMINI_TILE_TOKENS: u64 = 258;
+/// Sisi petak gambar Gemini.
+pub const GEMINI_TILE: u32 = 768;
+/// Gambar Gemini yang kedua sisinya paling besar ini dihitung satu gambar kecil.
+pub const GEMINI_SMALL: u32 = 384;
+/// Perkiraan token video Gemini per detik: resolusi bawaan dan rendah, tanpa audio.
+pub const GEMINI_VIDEO_TOKENS_PER_S: u64 = 263;
+pub const GEMINI_VIDEO_LOW_TOKENS_PER_S: u64 = 66;
+/// Token audio Gemini per detik.
+pub const GEMINI_AUDIO_TOKENS_PER_S: u64 = 32;
+
+impl Target {
+    /// Perkiraan token satu gambar `w`x`h`. Claude: ⌈w/28⌉×⌈h/28⌉. Gemini:
+    /// 258 bila kedua sisi ≤ 384 px, selain itu 258 per petak 768x768
+    /// (perkiraan: Gemini memotong dan menskalakan gambar menjadi petak).
+    pub fn image_tokens(self, w: u32, h: u32) -> u64 {
+        match self {
+            Self::Claude => estimate_image_tokens(w, h),
+            Self::Gemini if w <= GEMINI_SMALL && h <= GEMINI_SMALL => GEMINI_TILE_TOKENS,
+            Self::Gemini => {
+                u64::from(w.div_ceil(GEMINI_TILE).max(1))
+                    * u64::from(h.div_ceil(GEMINI_TILE).max(1))
+                    * GEMINI_TILE_TOKENS
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Claude => "claude",
+            Self::Gemini => "gemini",
+        })
+    }
+}
+
+impl std::str::FromStr for Target {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "claude" => Ok(Self::Claude),
+            "gemini" => Ok(Self::Gemini),
+            _ => Err(Error::InvalidOption(format!(
+                "target tidak dikenal: {s:?} (pilihan: claude, gemini)"
+            ))),
+        }
+    }
+}
+
 /// Opsi penyusunan payload.
 #[derive(Debug, Clone)]
 pub struct PackOptions {
@@ -23,6 +84,8 @@ pub struct PackOptions {
     pub prompt: String,
     pub max_tokens: u32,
     pub max_images: usize,
+    /// Model tujuan: bentuk badan permintaan dan rumus token gambar.
+    pub target: Target,
 }
 
 /// Ringkasan isi payload.
@@ -339,7 +402,7 @@ fn assemble(
                 "source": {"type": "base64", "media_type": media_type, "data": data}
             }));
             stats.images += 1;
-            stats.image_tokens_est += estimate_image_tokens(w, h);
+            stats.image_tokens_est += opts.target.image_tokens(w, h);
         }
         let keep = text.screen.get(si);
         let lines: Vec<String> = seg
@@ -388,11 +451,14 @@ fn assemble(
             (stats.image_tokens_est + stats.text_tokens_est) as f64 * 60.0 / m.duration_s;
     }
 
-    let body = json!({
-        "model": opts.model,
-        "max_tokens": opts.max_tokens,
-        "messages": [{"role": "user", "content": content}],
-    });
+    let body = match opts.target {
+        Target::Claude => json!({
+            "model": opts.model,
+            "max_tokens": opts.max_tokens,
+            "messages": [{"role": "user", "content": content}],
+        }),
+        Target::Gemini => gemini_body(&content, opts, None),
+    };
     Ok((body, stats))
 }
 
@@ -413,7 +479,7 @@ struct FrameItem {
     smaller: Option<(u32, u32)>,
 }
 
-fn frame_items(timeline: &Timeline) -> Vec<FrameItem> {
+fn frame_items(timeline: &Timeline, target: Target) -> Vec<FrameItem> {
     use crate::budget::next_tier;
     use crate::profile::Profile;
     use crate::sampler::reason_priority;
@@ -437,7 +503,11 @@ fn frame_items(timeline: &Timeline) -> Vec<FrameItem> {
             } else {
                 next_tier(long)
             };
-            let smaller = tier.map(|t| crate::frames::target_dims(f.w, f.h, t));
+            // Mengecilkan hanya bila biayanya turun (gambar Gemini di bawah
+            // satu petak tetap 258 token).
+            let smaller = tier
+                .map(|t| crate::frames::target_dims(f.w, f.h, t))
+                .filter(|&(w, h)| target.image_tokens(w, h) < target.image_tokens(f.w, f.h));
             items.push(FrameItem {
                 t_s: f.t_s,
                 priority,
@@ -461,11 +531,16 @@ fn frame_order(items: &[FrameItem]) -> Vec<usize> {
 
 /// Biaya frame pertama dalam urutan prioritas pada ukuran terkecilnya: frame
 /// ini selalu disisakan tempat sebelum teks Fase 3 yang opsional.
-fn floor_frame_cost(items: &[FrameItem], order: &[usize], max_images: usize) -> u64 {
+fn floor_frame_cost(
+    items: &[FrameItem],
+    order: &[usize],
+    max_images: usize,
+    target: Target,
+) -> u64 {
     match order.first() {
         Some(&i) if max_images > 0 => {
             let (w, h) = items[i].smaller.unwrap_or(items[i].native);
-            estimate_image_tokens(w, h)
+            target.image_tokens(w, h)
         }
         _ => 0,
     }
@@ -501,10 +576,10 @@ pub fn phase1_equivalent_budget(timeline: &Timeline, opts: &PackOptions) -> u64 
         .filter(|s| s.transition.is_none())
         .count()
         .max(1);
-    let images = estimate_image_tokens(w, h) * phase1_segments as u64;
+    let images = opts.target.image_tokens(w, h) * phase1_segments as u64;
     let phase1 = ((text + images) as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64;
-    let items = frame_items(timeline);
-    let floor = floor_frame_cost(&items, &frame_order(&items), opts.max_images);
+    let items = frame_items(timeline, opts.target);
+    let floor = floor_frame_cost(&items, &frame_order(&items), opts.max_images, opts.target);
     let clean = text_tokens(timeline, opts, true, &none).unwrap_or(text);
     let minimum = ((clean + floor) as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64;
     phase1.max(minimum)
@@ -526,7 +601,7 @@ pub fn build_claude_request_budget(
 ) -> Result<(Value, PackStats)> {
     validate(opts)?;
     let available = (budget_tokens as f64 * (1.0 - BUDGET_RESERVE)).floor() as u64;
-    let items = frame_items(timeline);
+    let items = frame_items(timeline, opts.target);
     let order = frame_order(&items);
 
     // Teks Fase 1 dulu: wajib.
@@ -543,7 +618,7 @@ pub fn build_claude_request_budget(
     // Teks Fase 3: awalan terpanjang dari urutan prioritas yang masih
     // menyisakan tempat untuk satu frame (biaya teks naik monoton).
     let extras = extras(timeline);
-    let floor = floor_frame_cost(&items, &order, opts.max_images);
+    let floor = floor_frame_cost(&items, &order, opts.max_images, opts.target);
     let prefix = |k: usize| {
         let mut c = TextChoice::none(timeline);
         for e in &extras[..k] {
@@ -582,7 +657,7 @@ pub fn build_claude_request_budget(
                 (true, Some(d)) => (Choice::Resize(d.0, d.1), d),
                 _ => (Choice::Native, items[i].native),
             };
-            let cost = estimate_image_tokens(w, h);
+            let cost = opts.target.image_tokens(w, h);
             if used + cost <= room {
                 used += cost;
                 count += 1;
@@ -602,7 +677,9 @@ pub fn build_claude_request_budget(
     let mut total: u64 = 0;
     for &i in &candidates {
         choice[i] = Choice::Native;
-        total += estimate_image_tokens(items[i].native.0, items[i].native.1);
+        total += opts
+            .target
+            .image_tokens(items[i].native.0, items[i].native.1);
     }
     for &i in candidates.iter().rev() {
         if total <= room {
@@ -610,8 +687,10 @@ pub fn build_claude_request_budget(
         }
         if items[i].smaller.is_some() {
             let (c, (w, h)) = small_or_native(i);
-            total -= estimate_image_tokens(items[i].native.0, items[i].native.1);
-            total += estimate_image_tokens(w, h);
+            total -= opts
+                .target
+                .image_tokens(items[i].native.0, items[i].native.1);
+            total += opts.target.image_tokens(w, h);
             choice[i] = c;
         }
     }
@@ -634,6 +713,112 @@ pub fn build_claude_request_budget(
     stats.budget_tokens = Some(budget_tokens);
     stats.text_lines_dropped = extras.len() - lo;
     Ok((body, stats))
+}
+
+/// Badan Gemini `generateContent` dari blok konten bergaya Claude: teks
+/// menjadi `text`, gambar base64 menjadi `inline_data`. `video` (bila ada)
+/// menjadi bagian `file_data` pertama.
+fn gemini_body(content: &[Value], opts: &PackOptions, video: Option<(&VideoRef, bool)>) -> Value {
+    let mut parts: Vec<Value> = Vec::with_capacity(content.len() + 1);
+    if let Some((v, _)) = video {
+        parts.push(json!({"file_data": {"mime_type": v.mime_type, "file_uri": v.uri}}));
+    }
+    for block in content {
+        if block["type"] == "image" {
+            parts.push(json!({"inline_data": {
+                "mime_type": block["source"]["media_type"],
+                "data": block["source"]["data"],
+            }}));
+        } else {
+            parts.push(json!({"text": block["text"]}));
+        }
+    }
+    let mut config = json!({"maxOutputTokens": opts.max_tokens});
+    if let Some((_, true)) = video {
+        config["mediaResolution"] = json!("MEDIA_RESOLUTION_LOW");
+    }
+    json!({
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": config,
+    })
+}
+
+/// File video yang sudah diunggah ke Gemini Files API (atau URI lain yang
+/// diterima Gemini), untuk [`build_gemini_video_request`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoRef {
+    pub uri: String,
+    pub mime_type: String,
+}
+
+/// Gemini dengan video langsung: bagian `file_data` berisi video, lalu teks
+/// timeline (transkrip, gerak, pembicara, teks layar) tanpa frame, karena
+/// Gemini melihat videonya sendiri (sekitar 1 frame per detik). Token video
+/// diperkirakan 263 per detik (66 dengan `low_res`) ditambah 32 per detik
+/// audio, dan dilaporkan sebagai token gambar.
+pub fn build_gemini_video_request(
+    timeline: &Timeline,
+    opts: &PackOptions,
+    video: &VideoRef,
+    low_res: bool,
+) -> Result<(Value, PackStats)> {
+    validate(opts)?;
+    if opts.target != Target::Gemini {
+        return Err(Error::InvalidOption(
+            "video langsung hanya untuk target gemini".into(),
+        ));
+    }
+    if video.uri.trim().is_empty() {
+        return Err(Error::InvalidOption("URI video kosong".into()));
+    }
+    let frames: usize = timeline.segments.iter().map(|s| s.frames.len()).sum();
+    let none = vec![Choice::Drop; frames];
+    let (claude, mut stats) = assemble(
+        timeline,
+        Path::new("."),
+        &PackOptions {
+            target: Target::Claude,
+            ..opts.clone()
+        },
+        &none,
+        true,
+        &TextChoice::all(timeline),
+    )?;
+    let mut content = claude["messages"][0]["content"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    content.insert(
+        0,
+        json!({"type": "text", "text": "File video terlampir. Teks berikut adalah timeline \
+            hasil analisis bridge (transkrip bercap waktu, gerak kamera dan objek, \
+            pembicara, teks layar) untuk melengkapi videonya; frame kunci tidak \
+            dikirim terpisah."}),
+    );
+    let m = &timeline.media;
+    let secs = m.duration_s.max(0.0).ceil() as u64;
+    let per_s = if low_res {
+        GEMINI_VIDEO_LOW_TOKENS_PER_S
+    } else {
+        GEMINI_VIDEO_TOKENS_PER_S
+    } + if m.audio_tracks > 0 {
+        GEMINI_AUDIO_TOKENS_PER_S
+    } else {
+        0
+    };
+    stats.images_dropped = frames;
+    stats.image_tokens_est = secs * per_s;
+    stats.text_tokens_est += content[0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .count()
+        .div_ceil(4) as u64;
+    if m.duration_s > 0.0 {
+        stats.tokens_per_min =
+            (stats.image_tokens_est + stats.text_tokens_est) as f64 * 60.0 / m.duration_s;
+    }
+    Ok((gemini_body(&content, opts, Some((video, low_res))), stats))
 }
 
 #[cfg(test)]
@@ -1020,7 +1205,112 @@ mod tests {
             prompt: "Apa yang terjadi?".into(),
             max_tokens: 4096,
             max_images,
+            target: Target::Claude,
         }
+    }
+
+    fn gemini(max_images: usize) -> PackOptions {
+        PackOptions {
+            target: Target::Gemini,
+            ..opts(max_images)
+        }
+    }
+
+    #[test]
+    fn gemini_image_tokens_follow_the_tile_rule() {
+        let g = Target::Gemini;
+        assert_eq!(g.image_tokens(384, 384), 258);
+        assert_eq!(g.image_tokens(100, 50), 258);
+        assert_eq!(g.image_tokens(768, 432), 258);
+        assert_eq!(g.image_tokens(1280, 720), 2 * 258);
+        assert_eq!(g.image_tokens(1920, 1080), 6 * 258);
+        assert_eq!(
+            Target::Claude.image_tokens(768, 432),
+            estimate_image_tokens(768, 432)
+        );
+        assert_eq!("gemini".parse::<Target>().unwrap(), Target::Gemini);
+        assert!("gpt".parse::<Target>().is_err());
+    }
+
+    #[test]
+    fn gemini_request_uses_contents_parts_and_inline_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = timeline_with_frames(dir.path());
+        let (claude, cs) = build_claude_request(&tl, dir.path(), &opts(100)).unwrap();
+        let (body, stats) = build_claude_request(&tl, dir.path(), &gemini(100)).unwrap();
+        assert!(body.get("model").is_none() && body.get("messages").is_none());
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], 4096);
+        assert_eq!(body["contents"][0]["role"], "user");
+        let parts = body["contents"][0]["parts"].as_array().unwrap();
+        let content = claude["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), content.len());
+        for (p, c) in parts.iter().zip(content) {
+            if c["type"] == "text" {
+                assert_eq!(p["text"], c["text"]);
+            } else {
+                assert_eq!(p["inline_data"]["mime_type"], c["source"]["media_type"]);
+                assert_eq!(p["inline_data"]["data"], c["source"]["data"]);
+            }
+        }
+        assert_eq!(stats.images, cs.images);
+        assert_eq!(stats.image_tokens_est, 258 * stats.images as u64);
+    }
+
+    #[test]
+    fn gemini_budget_does_not_shrink_frames_when_it_saves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tl = timeline_with_frames(dir.path());
+        // Frame 768x432: Claude akan mengecilkannya ke 512 px, Gemini tidak
+        // (512 px tetap satu petak, 258 token).
+        let img = image::RgbImage::from_pixel(768, 432, image::Rgb([90, 120, 30]));
+        for seg in &mut tl.segments {
+            for f in &mut seg.frames {
+                img.save(dir.path().join(&f.path).with_extension("jpg"))
+                    .unwrap();
+                (f.w, f.h) = (768, 432);
+            }
+        }
+        let items = frame_items(&tl, Target::Claude);
+        assert!(items.iter().all(|i| i.smaller.is_some()));
+        assert!(
+            frame_items(&tl, Target::Gemini)
+                .iter()
+                .all(|i| i.smaller.is_none())
+        );
+        // Teks plus satu gambar Gemini: sisanya dibuang, tidak dikecilkan
+        // (gambar kecil tetap 258 token).
+        let text = super::text_tokens(&tl, &gemini(100), true, &TextChoice::none(&tl)).unwrap();
+        let budget = ((text + 258 + 10) as f64 / (1.0 - BUDGET_RESERVE)).ceil() as u64;
+        let (_, stats) =
+            build_claude_request_budget(&tl, dir.path(), &gemini(100), budget).unwrap();
+        assert_eq!(stats.images, 1);
+        assert_eq!(stats.images_downscaled, 0);
+    }
+
+    #[test]
+    fn gemini_video_request_sends_the_file_and_timeline_text_without_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = timeline_with_frames(dir.path());
+        let video = VideoRef {
+            uri: "https://generativelanguage.googleapis.com/v1beta/files/abc".into(),
+            mime_type: "video/mp4".into(),
+        };
+        let (body, stats) = build_gemini_video_request(&tl, &gemini(100), &video, false).unwrap();
+        let parts = body["contents"][0]["parts"].as_array().unwrap();
+        assert_eq!(parts[0]["file_data"]["file_uri"], video.uri.as_str());
+        assert_eq!(parts[0]["file_data"]["mime_type"], "video/mp4");
+        assert!(parts.iter().all(|p| p.get("inline_data").is_none()));
+        assert_eq!(stats.images, 0);
+        // 6 s video dengan audio: (263 + 32) token per detik.
+        assert_eq!(stats.image_tokens_est, 6 * 295);
+        assert!(body["generationConfig"].get("mediaResolution").is_none());
+        let (low, ls) = build_gemini_video_request(&tl, &gemini(100), &video, true).unwrap();
+        assert_eq!(
+            low["generationConfig"]["mediaResolution"],
+            "MEDIA_RESOLUTION_LOW"
+        );
+        assert_eq!(ls.image_tokens_est, 6 * (66 + 32));
+        assert!(build_gemini_video_request(&tl, &opts(100), &video, false).is_err());
     }
 
     fn kinds(body: &Value) -> Vec<String> {
