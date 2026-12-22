@@ -347,11 +347,36 @@ pub fn build_claude_request_budget(
         }
         (choice, count)
     };
-    let (native, n_native) = fill(false);
-    let choice = if n_native == items.len().min(opts.max_images) {
-        native
+    let small_or_native = |i: usize| match items[i].smaller {
+        Some(d) => (Choice::Resize(d.0, d.1), d),
+        None => (Choice::Native, items[i].native),
+    };
+    // Semua kandidat (paling banyak max_images) muat bila frame berprioritas
+    // terendah dikecilkan dulu satu per satu?
+    let candidates: Vec<usize> = order.iter().copied().take(opts.max_images).collect();
+    let mut choice = vec![Choice::Drop; items.len()];
+    let mut total: u64 = 0;
+    for &i in &candidates {
+        choice[i] = Choice::Native;
+        total += estimate_image_tokens(items[i].native.0, items[i].native.1);
+    }
+    for &i in candidates.iter().rev() {
+        if total <= room {
+            break;
+        }
+        if items[i].smaller.is_some() {
+            let (c, (w, h)) = small_or_native(i);
+            total -= estimate_image_tokens(items[i].native.0, items[i].native.1);
+            total += estimate_image_tokens(w, h);
+            choice[i] = c;
+        }
+    }
+    let choice = if total <= room {
+        choice
     } else {
-        // Turunkan resolusi satu tingkat sebelum membuang frame, bila itu memuat lebih banyak.
+        // Tetap tidak muat: buang frame berprioritas terendah, dengan ukuran
+        // yang memuat lebih banyak frame.
+        let (native, n_native) = fill(false);
         let (smaller, n_smaller) = fill(true);
         if n_smaller > n_native {
             smaller
@@ -492,6 +517,23 @@ mod tests {
         assert_eq!(stats.images_downscaled, 4);
         assert_eq!(stats.image_tokens_est, 4 * 209);
         assert_eq!(image_dims(&body), vec![(512, 288); 4]);
+    }
+
+    #[test]
+    fn lowest_priority_frames_are_downscaled_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let tl = budget_timeline(dir.path(), 768, 432, Profile::Cinematic);
+        let text = text_tokens(&tl, dir.path());
+        // Muat 2 frame 768 px + 2 frame 512 px: awal_shot (segmen 0) dan
+        // perubahan_visual (segmen 2) tetap tajam, dua interval dikecilkan.
+        let budget = budget_for(text + 2 * 448 + 2 * 209 + 20);
+        let (body, stats) =
+            build_claude_request_budget(&tl, dir.path(), &opts(100), budget).unwrap();
+        assert_eq!((stats.images, stats.images_downscaled), (4, 2));
+        assert_eq!(
+            image_dims(&body),
+            vec![(768, 432), (512, 288), (768, 432), (512, 288)]
+        );
     }
 
     #[test]

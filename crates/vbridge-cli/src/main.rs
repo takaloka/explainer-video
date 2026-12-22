@@ -139,6 +139,12 @@ fn load_detectors(
     onnxruntime: Option<&PathBuf>,
 ) -> Result<Detectors> {
     if vad_model.is_none() && face_model.is_none() {
+        if let Some(lib) = onnxruntime {
+            bail!(
+                "--onnxruntime {} hanya dipakai bersama --vad-model atau --face-model",
+                lib.display()
+            );
+        }
         return Ok((None, None));
     }
     #[cfg(feature = "onnx")]

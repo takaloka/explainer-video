@@ -252,3 +252,18 @@ fn detectors_need_adaptive_sampler() {
     let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
     assert!(stderr.contains("--sampler adaptive"), "{stderr}");
 }
+
+#[test]
+fn onnxruntime_without_a_model_is_rejected() {
+    let out = tempfile::tempdir().unwrap();
+    let a = vbridge()
+        .arg("analyze")
+        .arg(fixture("three_scenes.mp4"))
+        .arg("-o")
+        .arg(out.path())
+        .args(["--onnxruntime", "/x/libonnxruntime.so"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
+    assert!(stderr.contains("--vad-model"), "{stderr}");
+}

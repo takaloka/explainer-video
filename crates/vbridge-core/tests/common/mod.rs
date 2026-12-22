@@ -199,6 +199,23 @@ fn recipe(name: &str) -> Vec<&'static str> {
             "-i",
             "color=c=white:size=320x240:rate=25:duration=9,drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=6:text='def main()\\: print(hello)':enable='between(t,0,3)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=29:text='for i in range(10)\\: x += i':enable='between(t,0,3)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=52:text='import os, sys, json':enable='between(t,0,3)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=75:text='return total * 2 + offset':enable='between(t,0,3)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=98:text='class Bridge(object)\\: pass':enable='between(t,0,3)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=121:text='with open(path) as f\\: data = f.read()':enable='between(t,0,3)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=144:text='if frame.t_s > end_s\\: break':enable='between(t,0,3)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=167:text='result.append(score / count)':enable='between(t,0,3)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=190:text='log.info(analisis selesai)':enable='between(t,0,3)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=213:text='except ValueError as err\\: raise':enable='between(t,0,3)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=6:text='SELECT name FROM shots':enable='between(t,3,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=29:text='WHERE profile = screen':enable='between(t,3,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=52:text='ORDER BY start_s DESC':enable='between(t,3,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=75:text='LIMIT 20 OFFSET 40':enable='between(t,3,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=98:text='INSERT INTO frames VALUES (1, 2)':enable='between(t,3,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=121:text='UPDATE segments SET profile = action':enable='between(t,3,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=144:text='DELETE FROM cache WHERE stale = 1':enable='between(t,3,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=167:text='CREATE INDEX idx ON shots(start_s)':enable='between(t,3,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=190:text='GROUP BY profile HAVING n > 3':enable='between(t,3,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=213:text='JOIN media USING (sha256)':enable='between(t,3,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=6:text='let mut v = Vec new()':enable='gte(t,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=29:text='v.push(frame.t_s)':enable='gte(t,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=52:text='println!(jumlah frame)':enable='gte(t,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=75:text='cargo test --workspace':enable='gte(t,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=98:text='fn main() -> Result<()> {':enable='gte(t,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=121:text='let info = probe(path)?;':enable='gte(t,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=144:text='for shot in shots.iter() {':enable='gte(t,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=167:text='match profile { _ => {} }':enable='gte(t,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=190:text='git commit -m perbaikan':enable='gte(t,6)',drawtext=font=Sans:fontsize=12:fontcolor=black:x=6:y=213:text='cargo clippy -- -D warnings':enable='gte(t,6)'",
         ],
+        // Fase 2: dua adegan 1 fps (frame terakhir mulai di 5 s dari 6 s).
+        "one_fps.mp4" => vec![
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=1:duration=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:size=320x240:rate=1:duration=3",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-r",
+            "1",
+        ],
         // Fase 2: kamera menggeser pola uji 200 px per detik (gerak tinggi).
         "pan.mp4" => vec![
             "-f",

@@ -100,12 +100,38 @@ pub fn grab_rgb(path: &Path, stream: usize, t_s: f64) -> Result<Vec<u8>> {
     if !path.exists() {
         return Err(Error::NotFound(path.to_path_buf()));
     }
-    let t = format!("{:.3}", t_s.max(0.0));
+    // Frame terakhir video ber-fps rendah bisa mulai jauh sebelum akhir durasi;
+    // seek setelahnya kosong, jadi mundur sedikit lalu coba lagi.
+    let want = (DETECT_W * DETECT_H * 3) as usize;
+    for back in [0.0, 0.1, 0.25, 0.5, 1.0, 2.0] {
+        let at = t_s.max(0.0) - back;
+        if at < 0.0 {
+            break;
+        }
+        let out = grab_once(path, stream, at)?;
+        if out.len() == want {
+            return Ok(out);
+        }
+        if !out.is_empty() {
+            return Err(Error::Parse(format!(
+                "frame RGB di detik {at:.3} berukuran {} byte, bukan {want}",
+                out.len()
+            )));
+        }
+    }
+    Err(Error::Parse(format!(
+        "tidak ada frame di sekitar detik {t_s:.3} pada {}",
+        path.display()
+    )))
+}
+
+fn grab_once(path: &Path, stream: usize, t_s: f64) -> Result<Vec<u8>> {
+    let t = format!("{t_s:.3}");
     let vf = format!("scale={DETECT_W}:{DETECT_H},format=rgb24");
     let input = crate::cmd::input(path);
     let map = format!("0:{stream}");
     let a = |s: &'static str| -> &OsStr { s.as_ref() };
-    let out = run(
+    run(
         "ffmpeg",
         &[
             a("-nostdin"),
@@ -126,15 +152,7 @@ pub fn grab_rgb(path: &Path, stream: usize, t_s: f64) -> Result<Vec<u8>> {
             a("rawvideo"),
             a("-"),
         ],
-    )?;
-    let want = (DETECT_W * DETECT_H * 3) as usize;
-    if out.len() != want {
-        return Err(Error::Parse(format!(
-            "frame RGB di detik {t_s:.3} berukuran {} byte, bukan {want}",
-            out.len()
-        )));
-    }
-    Ok(out)
+    )
 }
 
 /// Deteksi wajah pada frame di `times` lalu ringkas.

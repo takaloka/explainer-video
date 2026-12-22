@@ -11,6 +11,7 @@ use vbridge_core::pipeline::{Analysis, AnalyzeOptions, Engines, TranscriptStatus
 use vbridge_core::profile::Profile;
 use vbridge_core::timeline::Timeline;
 use vbridge_core::transcribe::{Transcriber, TranscriptSegment};
+use vbridge_core::vad::{SpeechSpan, VoiceDetector};
 
 fn adaptive() -> AnalyzeOptions {
     AnalyzeOptions {
@@ -214,20 +215,67 @@ fn no_audio_has_no_speech_ratio() {
     assert_eq!(a.transcript, TranscriptStatus::NoAudio);
 }
 
+/// VAD palsu yang tidak pernah mendengar ucapan.
+struct Deaf;
+
+impl VoiceDetector for Deaf {
+    fn detect(&self, _pcm: &[f32]) -> Result<Vec<SpeechSpan>> {
+        Ok(Vec::new())
+    }
+}
+
 #[test]
-fn whisper_runs_only_when_vad_hears_speech() {
+fn model_vad_without_speech_skips_whisper() {
+    let t = Counting(AtomicUsize::new(0));
+    let engines = Engines {
+        transcriber: Some(&t),
+        vad: Some(&Deaf),
+        ..Engines::default()
+    };
+    let (a, _o) = run("speech.mp4", &engines);
+    assert_eq!(a.transcript, TranscriptStatus::NoSpeech);
+    assert_eq!(t.0.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn energy_vad_alone_never_skips_whisper() {
+    // VAD energi bisa keliru pada ucapan di atas musik, jadi Whisper tetap jalan.
     let t = Counting(AtomicUsize::new(0));
     let engines = Engines {
         transcriber: Some(&t),
         ..Engines::default()
     };
     let (a, _o) = run("chord.mp4", &engines);
-    assert_eq!(a.transcript, TranscriptStatus::NoSpeech);
-    assert_eq!(t.0.load(Ordering::SeqCst), 0);
+    assert_eq!(a.transcript, TranscriptStatus::Done(1));
     let (b, _o) = run("speech.mp4", &engines);
     assert_eq!(b.transcript, TranscriptStatus::Done(1));
-    assert_eq!(t.0.load(Ordering::SeqCst), 1);
+    assert_eq!(t.0.load(Ordering::SeqCst), 2);
     assert_eq!(b.timeline.segments[0].transcript[0].text, "halo");
+}
+
+#[test]
+fn silent_audio_has_no_speech_ratio() {
+    let (a, _o) = run("silent_audio.mp4", &Engines::default());
+    let f = a.timeline.segments[0].features.unwrap();
+    assert_eq!(f.speech_ratio, None);
+}
+
+#[test]
+fn face_sampling_near_a_low_fps_ending_does_not_abort() {
+    let one = Faces(1);
+    let (a, _o) = run(
+        "one_fps.mp4",
+        &Engines {
+            faces: Some(&one),
+            ..Engines::default()
+        },
+    );
+    assert!(
+        a.timeline
+            .segments
+            .iter()
+            .all(|s| s.features.unwrap().faces == Some(1))
+    );
 }
 
 #[test]

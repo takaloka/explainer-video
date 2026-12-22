@@ -32,7 +32,7 @@ use crate::{Error, Result};
 struct AudioOut {
     transcript: Vec<TranscriptSegment>,
     status: TranscriptStatus,
-    /// `None` bila video tanpa audio.
+    /// `None` bila video tanpa audio atau audionya hening total.
     pcm: Option<Vec<f32>>,
     spans: Vec<SpeechSpan>,
 }
@@ -181,12 +181,23 @@ fn audio_path(input: &Path, info: &MediaInfo, engines: &Engines) -> Result<Audio
     let Some(pcm) = extract_pcm16k(input)? else {
         return Ok(none(TranscriptStatus::NoAudio));
     };
+    if peak_dbfs(&pcm) < SILENCE_DBFS {
+        // Audio hening dianggap tidak ada untuk fitur (rasio bicara tidak diketahui).
+        let status = match engines.transcriber {
+            None => TranscriptStatus::NotRequested,
+            Some(_) => TranscriptStatus::Silent,
+        };
+        return Ok(none(status));
+    }
     let vad: &dyn VoiceDetector = engines.vad.unwrap_or(&EnergyVad);
     let spans = vad.detect(&pcm)?;
     let (transcript, status) = match engines.transcriber {
         None => (Vec::new(), TranscriptStatus::NotRequested),
-        Some(_) if peak_dbfs(&pcm) < SILENCE_DBFS => (Vec::new(), TranscriptStatus::Silent),
-        Some(_) if spans.is_empty() => (Vec::new(), TranscriptStatus::NoSpeech),
+        // Hanya VAD model yang boleh membatalkan Whisper; VAD energi bisa
+        // keliru pada ucapan di atas musik yang keras.
+        Some(_) if engines.vad.is_some() && spans.is_empty() => {
+            (Vec::new(), TranscriptStatus::NoSpeech)
+        }
         Some(t) => {
             let segs = t.transcribe(&pcm)?;
             let n = segs.len();

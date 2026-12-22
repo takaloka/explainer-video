@@ -23,7 +23,7 @@ pub(crate) const LAST_FRAME_MARGIN_S: f64 = 0.05;
 pub const MIN_SEGMENT_S: f64 = 1.0;
 
 /// Nama file frame buatan bridge: enam digit (mode fixed) atau enam digit,
-/// garis bawah dan dua sampai tiga digit (mode adaptive), lalu `.jpg`.
+/// garis bawah dan dua sampai enam digit (mode adaptive), lalu `.jpg`.
 fn is_our_frame(name: &str) -> bool {
     let Some(stem) = name.strip_suffix(".jpg") else {
         return false;
@@ -31,7 +31,7 @@ fn is_our_frame(name: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     match stem.split_once('_') {
         None => stem.len() == 6 && digits(stem),
-        Some((seg, k)) => seg.len() == 6 && digits(seg) && (2..=3).contains(&k.len()) && digits(k),
+        Some((seg, k)) => seg.len() == 6 && digits(seg) && (2..=6).contains(&k.len()) && digits(k),
     }
 }
 
@@ -316,6 +316,7 @@ mod tests {
             "123456.jpg",
             "000001_00.jpg",
             "000001_100.jpg",
+            "000001_1000.jpg",
         ] {
             assert!(is_our_frame(ok), "{ok}");
         }
@@ -325,7 +326,7 @@ mod tests {
             "000001_0.jpg",
             "000001_ab.jpg",
             "a00001.jpg",
-            "000001_0000.jpg",
+            "000001_0000000.jpg",
             "foto.jpg",
         ] {
             assert!(!is_our_frame(no), "{no}");
