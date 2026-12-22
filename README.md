@@ -1,4 +1,4 @@
-# vbridge: bridge video ke token (Fase 2)
+# vbridge: bridge video ke token (Fase 3)
 
 `vbridge` mengubah satu file video menjadi bahan yang bisa dibaca model AI:
 
@@ -6,7 +6,7 @@
 - `frames/`: satu frame JPEG per segmen.
 - `payload.json` (perintah `pack`): badan permintaan Claude Messages API yang siap dikirim, berisi teks dan gambar berselang-seling sesuai urutan waktu.
 
-Ini Fase 2 dari dokumen arsitektur "Arsitektur bridge video ke token berbasis Rust". Fase 1 (probe, audio 16 kHz, Whisper bercap waktu, deteksi shot dengan `scdet`, satu frame per segmen, `timeline.json`, payload untuk Claude) tetap ada sebagai `--sampler fixed`. Fase 2 menambah mode `adaptive` (bawaan CLI):
+Ini Fase 3 dari dokumen arsitektur "Arsitektur bridge video ke token berbasis Rust". Fase 1 (probe, audio 16 kHz, Whisper bercap waktu, deteksi shot dengan `scdet`, satu frame per segmen, `timeline.json`, payload untuk Claude) tetap ada sebagai `--sampler fixed`. Fase 2 menambah mode `adaptive` (bawaan CLI):
 
 - **VAD dan rasio bicara:** VAD energi tanpa model (selalu ada) atau Silero VAD (`--vad-model`).
 - **Gerak:** satu proxy abu-abu 160 px, 4 fps, yang dialirkan (tidak ditampung), memberi selisih frame, dHash dan kepadatan tepi.
@@ -15,12 +15,20 @@ Ini Fase 2 dari dokumen arsitektur "Arsitektur bridge video ke token berbasis Ru
 - **Sampler adaptif:** frame dipilih sesuai profil, frame yang nyaris sama dibuang, ukuran frame per profil.
 - **Pemangkas token** (`pack --budget`): teks dulu, frame menurut prioritas, resolusi diturunkan sebelum frame dibuang.
 
+Fase 3 menambah, juga di mode `adaptive` (timeline versi 0.3):
+
+- **Gerak kamera dan objek:** dari proxy yang sama, tanpa OpenCV: block matching piramida, model geser-skala-putar dengan pembuangan pencilan, dan saringan sudut Shi-Tomasi. Hasilnya kalimat per segmen: `statis`, `geser ke kanan pelan`, `tilt ke atas`, `zoom in`, `goyang (kamera genggam)`, `statis, lalu zoom in pelan`, dan untuk rekaman layar `layar digulir ke bawah`. Sisa gerak yang tidak ikut kamera menjadi `ada objek bergerak di kanan frame, ke arah kiri`. Selalu jalan, tanpa model.
+- **Teks layar (OCR):** ocrs lewat fitur `ocr` (`--ocr-det-model`, `--ocr-rec-model`). Hanya frame terpilih yang padat tepi yang dibaca; frame yang kecil diambil ulang 1280 px. Teks yang berulang dibuang, teks yang tampil hampir sepanjang video (watermark, nama kanal) dipindah ke `media.persistent_text`, jam atau penghitung di tempat yang sama paling banyak 5 kali.
+- **Pembeda pembicara** (`--diarize`, eksperimental): jendela 1,5 s di rentang ucapan VAD, embedding MFCC tanpa model atau CAM++ WeSpeaker (`--speaker-model`, fitur `onnx`), pengelompokan aglomeratif. Label `S1`, `S2` di transkrip dan segmen hanya bila ada 2 pembicara atau lebih.
+
 ## Syarat
 
 - Rust 1.88 atau lebih baru (dikembangkan dengan 1.97).
 - FFmpeg dan ffprobe di `PATH` (diuji dengan FFmpeg 6.1).
 - Hanya untuk transkripsi: CMake dan compiler C/C++ (whisper.cpp dibangun otomatis oleh crate `whisper-rs`), plus file model Whisper format ggml, misalnya `ggml-base.bin` atau `ggml-small.bin`. File model diunduh terpisah dan tidak ikut di repositori.
-- Hanya untuk Silero VAD dan deteksi wajah (fitur `onnx`): pustaka ONNX Runtime 1.22 atau lebih baru (`libonnxruntime.so`, `.dylib` atau `onnxruntime.dll`; diuji dengan 1.29 dari paket pip `onnxruntime`) dan file model `silero_vad.onnx` (repositori snakers4/silero-vad, v5) serta `version-RFB-320.onnx` (repositori Linzaer/Ultra-Light-Fast-Generic-Face-Detector-1MB). Pustaka dimuat saat program berjalan, jadi build tidak mengunduh apa pun.
+- Hanya untuk OCR (fitur `ocr`): Rust 1.94 atau lebih baru (syarat crate `rten`), plus file model ocrs `text-detection.onnx` dan `text-recognition.onnx` dari bucket ocrs-models (`https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx`, lalu `text-recognition.onnx`). Tidak butuh pustaka native. ocrs hanya membaca huruf Latin.
+- Hanya untuk CAM++ (fitur `onnx`): `wespeaker_en_voxceleb_CAM++.onnx` (model WeSpeaker; salinan ONNX-nya ada di rilis v0.1.0 repositori thewh1teagle/pyannote-rs). Tanpa model ini `--diarize` memakai MFCC.
+- Hanya untuk Silero VAD, deteksi wajah dan CAM++ (fitur `onnx`): pustaka ONNX Runtime 1.22 atau lebih baru (`libonnxruntime.so`, `.dylib` atau `onnxruntime.dll`; diuji dengan 1.29 dari paket pip `onnxruntime`) dan file model `silero_vad.onnx` (repositori snakers4/silero-vad, v5) serta `version-RFB-320.onnx` (repositori Linzaer/Ultra-Light-Fast-Generic-Face-Detector-1MB). Pustaka dimuat saat program berjalan, jadi build tidak mengunduh apa pun.
 
 ## Build
 
@@ -31,8 +39,14 @@ cargo build --release
 # Dengan transkripsi Whisper lokal
 cargo build --release --features whisper
 
-# Dengan Silero VAD dan deteksi wajah (ONNX Runtime dimuat saat berjalan)
+# Dengan Silero VAD, deteksi wajah dan CAM++ (ONNX Runtime dimuat saat berjalan)
 cargo build --release --features onnx
+
+# Dengan OCR teks layar (Rust 1.94+)
+cargo build --release --features ocr
+
+# Semuanya
+cargo build --release --features whisper,onnx,ocr
 ```
 
 Biner ada di `target/release/vbridge`.
@@ -47,6 +61,14 @@ vbridge analyze video.mp4 -o hasil/
 vbridge analyze video.mp4 -o hasil/ \
   --vad-model models/silero_vad.onnx --face-model models/version-RFB-320.onnx \
   --onnxruntime /path/ke/libonnxruntime.so
+
+# Fase 3: teks layar dan pembeda pembicara (butuh build --features ocr dan onnx)
+vbridge analyze video.mp4 -o hasil/ \
+  --ocr-det-model models/text-detection.onnx --ocr-rec-model models/text-recognition.onnx \
+  --speaker-model "models/wespeaker_en_voxceleb_CAM++.onnx"
+
+# Pembeda pembicara tanpa model (MFCC), dua pembicara
+vbridge analyze video.mp4 -o hasil/ --diarize --num-speakers 2
 
 # Perilaku Fase 1: satu frame di tengah tiap segmen
 vbridge analyze video.mp4 -o hasil/ --sampler fixed
@@ -70,20 +92,25 @@ Opsi `analyze`:
 | `--long-side` | per profil | Sisi panjang frame dalam piksel, untuk semua frame; tanpa ini mode adaptive memakai ukuran per profil dan mode fixed 768. Video kecil tidak diperbesar |
 | `--vad-model` | | `silero_vad.onnx`; tanpa ini dipakai VAD energi (fitur `onnx`) |
 | `--face-model` | | `version-RFB-320.onnx`; tanpa ini jumlah wajah tidak diketahui (fitur `onnx`) |
-| `--onnxruntime` | `ORT_DYLIB_PATH` | Path pustaka ONNX Runtime; hanya bersama `--vad-model` atau `--face-model` |
+| `--ocr-det-model`, `--ocr-rec-model` | | Model ocrs, harus berpasangan; menyalakan OCR teks layar (fitur `ocr`) |
+| `--diarize` | mati | Bedakan pembicara dengan MFCC (eksperimental, lihat batasan) |
+| `--speaker-model` | | `wespeaker_en_voxceleb_CAM++.onnx`; menyalakan `--diarize` dengan CAM++ (fitur `onnx`) |
+| `--num-speakers` | | Paksa jumlah pembicara (minimal 1); menyalakan `--diarize` |
+| `--onnxruntime` | `ORT_DYLIB_PATH` | Path pustaka ONNX Runtime; hanya bersama `--vad-model`, `--face-model` atau `--speaker-model` |
 | `--scene-threshold` | 10 | Ambang `scdet` 0 sampai 100; makin kecil makin peka terhadap potongan |
 | `--max-segment` | 30 | Shot yang lebih panjang dipecah menjadi segmen sama panjang, masing-masing paling lama sekian detik |
 
 Opsi `pack`: `--max-images` (bawaan 100), `--max-tokens` (bawaan 4096), `--prompt`, `--budget`, `--no-budget`.
 
-Anggaran bawaan: untuk timeline mode adaptive, `pack` tanpa `--budget` memakai anggaran **setara biaya Fase 1** video itu, yaitu teks ditambah satu frame per segmen pada sisi panjang 768 px (ukuran bawaan Fase 1), ditambah cadangan 10%. Jadi token per menit tidak pernah lebih tinggi dari Fase 1, tetapi isinya frame yang dipilih menurut profil; sebagian dikecilkan agar muat lebih banyak frame. Anggaran ikut panjang video, jadi tidak ada satu angka yang terlalu kecil untuk video panjang atau terlalu besar untuk klip pendek. Beri `--budget <token>` untuk anggaran lain, atau `--no-budget` untuk perilaku Fase 1 (gambar di atas `--max-images` dibuang merata). Timeline Fase 1 (`--sampler fixed`) tetap dikemas seperti dulu kecuali `--budget` diberikan.
+Anggaran bawaan: untuk timeline mode adaptive, `pack` tanpa `--budget` memakai anggaran **setara biaya Fase 1** video itu, yaitu teks Fase 1 (rentang waktu dan transkrip, tanpa catatan Fase 3) ditambah satu frame per segmen pada sisi panjang 768 px (ukuran bawaan Fase 1), ditambah cadangan 10%. Catatan Fase 3 (gerak, pembicara, teks layar) masuk dari anggaran ini, tidak ditambahkan di atasnya. Jadi token per menit tidak pernah lebih tinggi dari Fase 1 (kecuali video yang bahkan satu frame pun tidak muat: anggaran paling sedikit teks Fase 1 ditambah satu frame), tetapi isinya frame yang dipilih menurut profil; sebagian dikecilkan agar muat lebih banyak frame. Anggaran ikut panjang video, jadi tidak ada satu angka yang terlalu kecil untuk video panjang atau terlalu besar untuk klip pendek. Beri `--budget <token>` untuk anggaran lain, atau `--no-budget` untuk perilaku Fase 1 (gambar di atas `--max-images` dibuang merata). Timeline Fase 1 (`--sampler fixed`) tetap dikemas seperti dulu kecuali `--budget` diberikan.
 
 Cara kerja anggaran:
 
 1. 10% anggaran disisihkan; sisanya untuk isi permintaan (teks dan gambar). Anggaran ini hanya untuk masukan: jawaban model diatur `--max-tokens` dan tidak ikut dihitung, jadi bila anggaran dipakai sebagai batas konteks, kurangi dulu dengan `--max-tokens`.
-2. Teks masuk dulu; transkrip dibersihkan dari kata pengisi (eh, em, ehm, emm, hmm, uh, um, umm, eee) dan kata yang terulang langsung. Bila teks saja tidak muat, `pack` gagal dan menyebut anggaran minimal.
-3. Frame masuk menurut prioritas alasannya: `awal_shot` > `perubahan_visual` > `puncak_gerak`, `tengah_shot`, `akhir_shot`, `tengah_segmen`, `akhir_video` > `interval_*`; di dalam satu prioritas, frame dipilih tersebar merata dalam waktu.
-4. Bila tidak semua muat, frame berprioritas terendah diturunkan satu tingkat resolusi (1280, 1024, 768, 512) lebih dulu, baru frame dibuang. Segmen `screen_recording` tidak pernah dikecilkan karena teksnya kecil.
+2. Teks Fase 1 masuk dulu; transkrip dibersihkan dari kata pengisi (eh, em, ehm, emm, hmm, uh, um, umm, eee) dan kata yang terulang langsung. Bila teks ini saja tidak muat, `pack` gagal dan menyebut anggaran minimal.
+3. Lalu teks Fase 3, setelah menyisakan tempat untuk satu frame berprioritas tertinggi: pembicara dan teks yang selalu tampil di pembuka, catatan Kamera/Gerak objek/Pembicara per segmen, lalu baris teks layar yang dipilih tersebar merata dalam waktu. Yang tidak muat dibuang dan dihitung di keluaran (`N catatan atau baris teks layar dibuang`).
+4. Frame masuk menurut prioritas alasannya: `awal_shot` > `perubahan_visual` > `puncak_gerak`, `tengah_shot`, `akhir_shot`, `tengah_segmen`, `akhir_video` > `interval_*`; di dalam satu prioritas, frame dipilih tersebar merata dalam waktu.
+5. Bila tidak semua muat, frame berprioritas terendah diturunkan satu tingkat resolusi (1280, 1024, 768, 512) lebih dulu, baru frame dibuang. Segmen `screen_recording` tidak pernah dikecilkan karena teksnya kecil.
 
 `vbridge` tidak mengirim apa pun ke internet. Untuk mengirim payload, pakai kredensial Anthropic Anda sendiri, misalnya:
 
@@ -110,7 +137,7 @@ Setelah dipilih, frame yang dHash-nya hampir sama (beda ≤ 4 bit) dengan frame 
 
 Ambang di atas adalah titik awal dari dokumen arsitektur dan kalibrasi dengan video uji sintetis; perlu dikalibrasi ulang dengan 20 sampai 30 video asli per jenis. Dua penyesuaian dari dokumen: luas wajah minimal 0,015 (wajah bingkai kepala dan bahu sekitar 0,02 sampai 0,07, wajah webcam kecil di pojok rekaman layar sekitar 0,005), dan shot dengan wajah besar tidak pernah dianggap rekaman layar, karena kepadatan tepi juga tinggi pada foto yang detail.
 
-`text_density` adalah perkiraan dari kepadatan tepi tajam, belum OCR (OCR masuk Fase 3).
+`text_density` adalah perkiraan dari kepadatan tepi tajam untuk aturan profil; teks yang benar-benar terbaca ada di `on_screen_text` (OCR).
 
 ## Isi timeline.json
 
@@ -148,7 +175,35 @@ Mode adaptive menulis `"version": "0.2"` dengan bidang tambahan:
 }
 ```
 
-`faces` tidak ada bila detektor wajah tidak dipakai; `speech_ratio` tidak ada bila video tanpa audio atau audionya hening total. `pack` membaca timeline 0.1 dan 0.2.
+`faces` tidak ada bila detektor wajah tidak dipakai; `speech_ratio` tidak ada bila video tanpa audio atau audionya hening total.
+
+Fase 3 menulis `"version": "0.3"` dengan bidang tambahan (semuanya dihapus bila kosong):
+
+```json
+{
+  "version": "0.3",
+  "media": { "…": "…", "persistent_text": ["takaloka.in"] },
+  "speakers": [{ "id": "S1", "speech_s": 52.4 }, { "id": "S2", "speech_s": 31.0 }],
+  "segments": [
+    {
+      "id": 12, "start_s": 96.4, "end_s": 118.0, "shot_id": 7, "profile": "talking_head",
+      "camera": "statis, lalu zoom in pelan",
+      "objects_motion": "ada objek bergerak di tengah frame",
+      "speakers": ["S1", "S2"],
+      "frames": [{ "t_s": 97.0, "path": "frames/000012_00.jpg", "w": 512, "h": 288, "reason": "awal_shot" }],
+      "on_screen_text": [{ "t_s": 97.0, "text": "Narasumber: Ketua Komunitas", "bbox": [40, 900, 820, 980] }],
+      "transcript": [{ "start_s": 96.5, "end_s": 103.2, "speaker": "S1", "text": "…" }]
+    }
+  ]
+}
+```
+
+- `camera`: kalimat gerak kamera dari pasang frame proxy yang seluruhnya di dalam segmen (pasang yang melintasi potongan dibuang). Tidak ada bila kurang dari 1 s pasang terukur, bila lebih dari separuh pasang tidak bertekstur dan bagian terukurnya kurang dari 2 s, dan selalu tidak ada untuk `motion_graphics` (geraknya animasi, bukan kamera). Arah ditulis dari sudut kamera: konten bergerak ke kiri berarti kamera geser ke kanan. Ambang: geser/tilt 0,04 lebar per detik (pelan < 0,10, cepat ≥ 0,25), zoom 2% per detik (pelan < 5%, cepat ≥ 10%), putar 3° per detik; potongan gerak di bawah 1 s digabung ke tetangganya.
+- `objects_motion`: ada bila sisa gerak di luar gerak kamera muncul di sekurangnya 30% pasang terukur; posisi kiri, tengah atau kanan, dan arah bila kecepatannya ≥ 0,05 lebar per detik.
+- `on_screen_text`: baris baru saja, dengan waktu frame tempat pertama terbaca. `bbox` `[x0, y0, x1, y1]` dalam piksel ukuran tampilan video. Dua baris dianggap sama bila angkanya persis sama dan teksnya mirip (rasio Levenshtein ≥ 0,85, tahan salah baca kecil). Baris yang kurang dari 3 huruf/angka dibuang (2 boleh bila ada angka, misalnya `50%`).
+- `speakers` tingkat atas selalu ada bila `--diarize` jalan dan ada ucapan; `segments[].speakers` dan `transcript[].speaker` hanya bila ada 2 pembicara atau lebih.
+
+`pack` membaca timeline 0.1, 0.2 dan 0.3. Untuk 0.3, header segmen mendapat baris `Kamera: …`, `Gerak objek: …`, `Pembicara: …`; teks layar masuk sebagai blok `Teks layar:` setelah frame; pembuka menyebut pembicara dan teks yang selalu tampil.
 
 Aturan:
 
@@ -164,14 +219,15 @@ Aturan:
 ## Tes
 
 ```bash
-cargo test --workspace                                                # 203 tes (106 dari Fase 1)
-cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 210 tes
-cargo test --workspace --features vbridge-core/whisper,vbridge-cli/whisper,vbridge-core/onnx,vbridge-cli/onnx  # 213 tes
+cargo test --workspace                                                # 284 tes (203 dari Fase 1 dan 2)
+cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 294 tes
+cargo test --workspace --features vbridge-core/ocr,vbridge-cli/ocr    # 288 tes
+cargo test --workspace --features vbridge-core/whisper,vbridge-cli/whisper,vbridge-core/onnx,vbridge-cli/onnx,vbridge-core/ocr,vbridge-cli/ocr  # 301 tes
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
-Tes membuat sendiri video uji kecil dengan sumber `lavfi` FFmpeg (tiga adegan, tanpa audio, audio hening, audio terlambat 1 detik, video 2 detik dengan audio 6 detik, rotasi ponsel, piksel anamorfik, MPEG-TS dengan offset waktu, VFR, WebM tanpa durasi, satu shot 65 detik; Fase 2 menambah ucapan sintetis `flite`, akor sinus, derau putih, halaman teks `drawtext` yang berganti, kamera menggeser, teks promo yang bergerak, dan video 1 fps). Tidak ada media yang diunduh.
+Tes membuat sendiri video uji kecil dengan sumber `lavfi` FFmpeg (tiga adegan, tanpa audio, audio hening, audio terlambat 1 detik, video 2 detik dengan audio 6 detik, rotasi ponsel, piksel anamorfik, MPEG-TS dengan offset waktu, VFR, WebM tanpa durasi, satu shot 65 detik; Fase 2 menambah ucapan sintetis `flite`, akor sinus, derau putih, halaman teks `drawtext` yang berganti, kamera menggeser, teks promo yang bergerak, dan video 1 fps; Fase 3 menambah tekstur diam, geser dan zoom dengan arah yang diketahui, teks bawah layar dan watermark, serta dua suara `flite` bergantian, satu suara, dan dua suara pria). Tidak ada media yang diunduh. Filterbank dicek terhadap keluaran `kaldi-native-fbank` dan embedding CAM++ terhadap onnxruntime Python; angka acuannya disimpan di `crates/vbridge-core/tests/data/`.
 
 Tes model ONNX asli (`tests/onnx_it.rs`) hanya jalan bila variabel berikut diisi, selain itu dilewati:
 
@@ -180,7 +236,10 @@ export VBRIDGE_ORT_LIB=/path/ke/libonnxruntime.so
 export VBRIDGE_SILERO_MODEL=models/silero_vad.onnx
 export VBRIDGE_FACE_MODEL=models/version-RFB-320.onnx
 export VBRIDGE_FACE_IMAGE=foto-satu-wajah.png
+export VBRIDGE_SPEAKER_MODEL=models/wespeaker_en_voxceleb_CAM++.onnx
 ```
+
+Tes OCR asli (`tests/ocr_it.rs`, fitur `ocr`) butuh `VBRIDGE_OCR_DET=models/text-detection.onnx` dan `VBRIDGE_OCR_REC=models/text-recognition.onnx`.
 
 ## Gerbang 2: token per menit
 
@@ -196,12 +255,34 @@ Diukur pada video campuran 37 detik 640x360 (14 s talking head dari foto dan uca
 
 Artinya: dengan anggaran bawaan, token per menit sedikit di bawah Fase 1, tetapi payload berisi 9 frame terpilih (awal tiap shot, halaman teks baru, perubahan promo), bukan 7 frame di tengah segmen. Tanpa anggaran (`--no-budget`), mode adaptive memakai sekitar separuh token sampling tetap 1 fps. Bagian kedua gerbang, "jawaban tetap benar", belum diuji karena butuh mengirim payload ke model dengan kredensial pengguna.
 
+## Fase 3: token per menit dan video asli
+
+Diukur dengan build rilis (4 inti) pada tiga video. "Fase 3 penuh" = Silero, UltraFace, OCR dan CAM++. Semua memakai anggaran bawaan `pack`.
+
+| Video | Fase 1 | Fase 2 | Fase 3 gerak saja | Fase 3 penuh |
+|---|---|---|---|---|
+| Campuran sintetis 38 s (teks bawah layar, geser, zoom, dua suara, halaman kode, promo) | 2.068 (4 gambar) | 1.830 (5) | 1.905 (5) | 1.828 (3 gambar, 43 baris teks layar) |
+| video-uji-1.mov, 11 s, iPhone HEVC tegak 1080x1920, kamera genggam | 17.524 (7) | 16.884 (11) | 16.446 (10) | 17.460 (10) |
+| video-uji-2.mp4, 10 s, 540x960 tanpa audio, talking head | 3.121 (1) | 3.121 (1) | 1.929 (1, dikecilkan) | 1.929 (1, dikecilkan) |
+
+Angka adalah perkiraan token per menit video, dengan jumlah gambar di dalam kurung. Fase 3 tidak pernah melewati Fase 1 dengan anggaran bawaan. Catatan Fase 3 mengambil sebagian tempat gambar: di video campuran, 43 baris kode dan teks layar menggantikan 2 frame; di video-uji-2, frame turun dari 768 ke 512 px. Waktu analisis Fase 3 penuh: 7,3 s (campuran), 16,6 s (video-uji-1), 2,2 s (video-uji-2); gerak saja hampir sama dengan Fase 2.
+
+Hasil pada video asli:
+
+- **video-uji-1.mov:** HEVC dan orientasi tegak terbaca benar (1080x1920). 7 segmen, profil dominan `action`. Segmen pertama: `geser ke kanan dan ke atas cepat, goyang (kamera genggam)`. Lima segmen berikutnya tanpa kalimat kamera, karena pada proxy 4 fps kamera genggam yang cepat membuat kebanyakan pasang frame tidak terukur. Teks kecil di pojok layar dikenali sebagai teks yang selalu tampil; papan toko terbaca `BGOLDENLAP STUDIOS)`. Judul berhuruf tebal bergaya (misalnya pertanyaan di awal video) hampir tidak terbaca: ocrs menghasilkan potongan seperti `PWBERS` dan `Ptneroaa`. 1 pembicara (1,3 s ucapan).
+- **video-uji-2.mp4:** tanpa audio, jalur audio dilewati tanpa galat. 1 segmen `cinematic` dengan 1 wajah, `statis`, dan `ada objek bergerak di tengah frame` (gerak tangan). Bukan `talking_head` karena rasio bicara tidak diketahui tanpa audio. Tidak ada teks layar.
+
+Gerbang 3 (pertanyaan soal gerak dan teks layar terjawab benar oleh model) belum diuji, karena butuh mengirim payload ke API dengan kredensial pengguna. Gerbang 1 dan 2 juga masih menunggu Whisper asli dan uji jawaban model.
+
 ## Yang belum
 
 - **Transkripsi asli belum diuji ujung ke ujung.** File model Whisper ggml tidak bisa diunduh di lingkungan pengembangan; di tes, transkripsi memakai transcriber palsu. Coba sekali dengan model asli sebelum dipakai serius.
 - **Ambang profil belum dikalibrasi dengan video asli**, hanya dengan video uji sintetis dan satu foto wajah. VAD energi bisa menganggap musik yang berdenyut kuat sebagai ucapan; pakai Silero untuk rasio bicara yang lebih andal.
 - Tanpa `--face-model`, foto diam dengan narasi bisa terbaca `screen_recording` (gerak nol dan tepi padat); video talking head asli biasanya bergerak sedikit sehingga tidak kena aturan ini.
-- `text_density` masih dari kepadatan tepi; OCR, kalimat gerak kamera, pembeda pembicara dan dedupe teks layar masuk Fase 3. Cache, GPU, adapter Gemini dan video panjang dua tahap masuk Fase 4.
+- Cache, GPU, adapter Gemini dan video panjang dua tahap masuk Fase 4.
+- **Gerak kamera dari proxy 4 fps:** cukup untuk geser, zoom dan tilt yang wajar, tetapi kamera genggam yang cepat atau geser lebih dari sekitar 0,65 lebar frame per detik sering tidak terukur (kalimat `camera` tidak ada). Gerak objek hanya posisi dan arah, tanpa nama objek. Deteksi klik di rekaman layar belum ada. Proxy yang lebih rapat untuk profil `action` adalah kandidat Fase 4.
+- **OCR:** ocrs masih pratinjau awal dan hanya huruf Latin (aksara Jawa atau Arab butuh Tesseract). Teks bergaya tebal, miring atau bergerak cepat sering salah baca; ocrs tidak memberi skor keyakinan, jadi sampah hanya disaring dari panjang dan porsi huruf. Satu frame yang gagal dibaca menghentikan seluruh analisis. Frame dengan sedikit blok bertekstur bisa memberi `valid` tinggi dari sedikit blok.
+- **Pembeda pembicara eksperimental:** ambang MFCC (0,33) dan CAM++ (0,6) hanya dikalibrasi dengan suara sintetis `flite`; suara asli, musik bervokal dan ruangan bergema belum diuji. Ucapan di bawah 0,5 s tidak berlabel. Pengelompokan O(n³) terhadap jumlah jendela: sekitar 12 s untuk satu jam ucapan, perlu dipercepat untuk video berjam-jam.
 - Frame untuk deteksi wajah diregangkan ke 320x240 (bukan letterbox); luas relatif tidak berubah, tetapi model dilatih dengan gambar yang tidak diregangkan.
 - Pengambilan frame mode adaptive baru berjalan setelah jalur audio selesai (profil butuh rasio bicara).
 - Perkiraan token gambar memakai rumus petak 28×28 piksel dan belum memakai batas per gambar dari API; ukuran total permintaan juga belum dicek.
@@ -218,7 +299,14 @@ crates/vbridge-core/src/
   vad.rs        VAD energi, rasio bicara, RMS
   silero.rs     Silero VAD v5 (fitur `onnx`)
   onnx.rs       memuat ONNX Runtime saat berjalan (fitur `onnx`)
-  visual.rs     M1/M4: proxy abu-abu, selisih frame, dHash, kepadatan tepi
+  visual.rs     M1/M4: proxy abu-abu, selisih frame, dHash, kepadatan tepi, gerak global
+  motion.rs     M7: block matching piramida, model geser-skala-putar, objek dari sisa
+  camera.rs     M7: kalimat gerak kamera dan objek per segmen
+  ocr.rs        M8: frame kandidat, pembersih baris, dedupe teks layar
+  ocrs_reader.rs M8: pembaca ocrs (fitur `ocr`)
+  fbank.rs      M2: filterbank log-mel 80 bin setara Kaldi, MFCC
+  diarize.rs    M2: jendela ucapan, embedding MFCC, pengelompokan, label pembicara
+  speaker_onnx.rs M2: embedding CAM++ WeSpeaker (fitur `onnx`)
   faces.rs      M4: trait FaceDetector, NMS, UltraFace (fitur `onnx`)
   profile.rs    M5: aturan profil per shot
   sampler.rs    M6: pilih frame per profil
@@ -231,5 +319,5 @@ crates/vbridge-core/src/
   pipeline.rs   alur analyze dari ujung ke ujung, mode fixed
   adaptive.rs   alur mode adaptive
 crates/vbridge-cli/src/main.rs   perintah analyze dan pack
-docs/superpowers/plans/          rencana kerja Fase 1 dan Fase 2
+docs/superpowers/plans/          rencana kerja Fase 1, 2 dan 3
 ```
