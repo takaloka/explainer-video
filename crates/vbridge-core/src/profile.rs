@@ -37,8 +37,12 @@ impl Profile {
 pub const MUSIC_MAX_SPEECH: f32 = 0.1;
 /// Audio musik minimal sekeras ini (RMS dBFS).
 pub const MUSIC_MIN_DBFS: f32 = -30.0;
-/// Gerak di bawah ini dianggap diam (rekaman layar).
-pub const SCREEN_MAX_MOTION: f32 = 0.006;
+/// Rekaman layar: median porsi piksel yang persis sama dengan frame proxy
+/// sebelumnya minimal sekian (layar asli 0,996; kamera diam asli 0,53 sampai
+/// 0,78 karena derau), dan gerak rata-rata di bawah batas (gulir terminal asli
+/// 0,013; motion graphics 0,05 ke atas). Dikalibrasi dengan set video asli `eval/`.
+pub const SCREEN_MIN_STILL: f32 = 0.9;
+pub const SCREEN_MAX_MOTION: f32 = 0.03;
 /// Rentang kepadatan tepi yang dianggap teks; di atas batas atas biasanya
 /// tekstur atau derau, bukan teks.
 pub const TEXT_MIN: f32 = 0.06;
@@ -81,7 +85,8 @@ pub fn classify(f: &ShotFeatures) -> Profile {
     let large_face = f
         .faces
         .is_some_and(|fs| fs.faces >= 1 && fs.largest_area >= TALK_MIN_FACE_AREA);
-    let screen = v.motion < SCREEN_MAX_MOTION && texty && !large_face;
+    let screen =
+        v.still >= SCREEN_MIN_STILL && v.motion < SCREEN_MAX_MOTION && texty && !large_face;
     let graphics = texty && v.change_rate >= MG_MIN_CHANGE;
     let action = v.motion >= ACTION_MIN_MOTION;
     let visual_rule = if screen {
@@ -143,6 +148,7 @@ mod tests {
                 motion,
                 change_rate: change,
                 text_density: text,
+                still: 1.0,
             },
             faces: None,
             speech_ratio: Some(0.3),
@@ -184,6 +190,23 @@ mod tests {
     #[test]
     fn still_text_is_screen_recording() {
         assert_eq!(classify(&feat(0.001, 0.0, 0.1)), Profile::ScreenRecording);
+    }
+
+    #[test]
+    fn scrolling_screen_with_unchanged_pixels_is_screen_recording() {
+        // Rekaman terminal asli yang menggulir: gerak 0,013, piksel diam 0,996.
+        let mut f = feat(0.013, 0.2, 0.072);
+        f.visual.still = 0.996;
+        assert_eq!(classify(&f), Profile::ScreenRecording);
+    }
+
+    #[test]
+    fn static_camera_with_tidy_edges_is_not_screen_recording() {
+        // Kamera kelas asli: gerak 0,005, tepi 0,087, tapi derau kamera membuat
+        // hanya 62% piksel persis sama dengan frame sebelumnya.
+        let mut f = feat(0.005, 0.0, 0.087);
+        f.visual.still = 0.62;
+        assert_eq!(classify(&f), Profile::Cinematic);
     }
 
     #[test]

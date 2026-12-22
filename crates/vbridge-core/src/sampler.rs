@@ -203,6 +203,7 @@ mod tests {
                     // Pola bit berbeda jauh antar frame.
                     hash: (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
                     edges: 0.0,
+                    still: 0.0,
                     motion: None,
                 }
             })

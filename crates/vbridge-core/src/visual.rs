@@ -28,6 +28,10 @@ pub struct FrameStat {
     pub hash: u64,
     /// Porsi piksel bertepi tajam, 0..1.
     pub edges: f32,
+    /// Porsi piksel yang persis sama dengan frame proxy sebelumnya, 0..1
+    /// (frame pertama 0). Layar komputer hampir seluruhnya persis sama;
+    /// kamera, bahkan yang diam, punya derau.
+    pub still: f32,
     /// Gerak global dari frame proxy sebelumnya (frame pertama `None`).
     pub motion: Option<crate::motion::GlobalMotion>,
 }
@@ -41,6 +45,8 @@ pub struct VisualStats {
     pub change_rate: f32,
     /// Perkiraan kepadatan teks dari kepadatan tepi (OCR baru di Fase 3).
     pub text_density: f32,
+    /// Median [`FrameStat::still`] di dalam shot (tanpa frame pertama).
+    pub still: f32,
 }
 
 /// Rerata |a-b| per piksel, 0..1.
@@ -55,6 +61,15 @@ pub fn mean_abs_diff(a: &[u8], b: &[u8]) -> f32 {
         .map(|(x, y)| u64::from(x.abs_diff(*y)))
         .sum();
     (sum as f64 / (n as f64 * 255.0)) as f32
+}
+
+/// Porsi piksel yang nilainya persis sama, 0..1.
+pub fn still_fraction(a: &[u8], b: &[u8]) -> f32 {
+    let n = a.len().min(b.len());
+    if n == 0 {
+        return 0.0;
+    }
+    a.iter().zip(b).filter(|(x, y)| x == y).count() as f32 / n as f32
 }
 
 /// dHash: kecilkan ke 9×8 lalu bandingkan piksel bertetangga mendatar.
@@ -160,6 +175,7 @@ pub fn proxy_stats(path: &Path, info: &MediaInfo) -> Result<Vec<FrameStat>> {
                 diff: prev.as_deref().map_or(0.0, |p| mean_abs_diff(p, frame)),
                 hash: dhash(frame, w, h),
                 edges: edge_density(frame, w, h),
+                still: prev.as_deref().map_or(0.0, |p| still_fraction(p, frame)),
                 motion: prev
                     .as_deref()
                     .map(|p| crate::motion::estimate(p, frame, w, h)),
@@ -192,10 +208,13 @@ pub fn shot_visual(stats: &[FrameStat], start_s: f64, end_s: f64) -> VisualStats
         };
     }
     let n = diffs.len() as f32;
+    let mut still: Vec<f32> = inside.iter().skip(1).map(|f| f.still).collect();
+    still.sort_by(|a, b| a.total_cmp(b));
     VisualStats {
         motion: diffs.iter().sum::<f32>() / n,
         change_rate: diffs.iter().filter(|d| **d > CHANGE_DIFF).count() as f32 / n,
         text_density,
+        still: still[still.len() / 2],
     }
 }
 
@@ -209,6 +228,7 @@ mod tests {
             diff,
             hash: 0,
             edges,
+            still: 0.0,
             motion: None,
         }
     }
@@ -235,6 +255,27 @@ mod tests {
         assert_eq!(edge_density(&[90; 64], 8, 8), 0.0);
         let stripes: Vec<u8> = (0..64).map(|i| if i % 2 == 0 { 0 } else { 255 }).collect();
         assert!(edge_density(&stripes, 8, 8) > 0.9);
+    }
+
+    #[test]
+    fn still_fraction_counts_exactly_unchanged_pixels() {
+        assert_eq!(still_fraction(&[1, 2, 3, 4], &[1, 2, 3, 4]), 1.0);
+        assert_eq!(still_fraction(&[1, 2, 3, 4], &[1, 3, 3, 9]), 0.5);
+        assert_eq!(still_fraction(&[], &[]), 0.0);
+    }
+
+    #[test]
+    fn shot_still_is_median_of_frames_after_the_first() {
+        let mut s = [
+            stat(0.0, 0.0, 0.0),
+            stat(0.25, 0.01, 0.0),
+            stat(0.5, 0.01, 0.0),
+            stat(0.75, 0.01, 0.0),
+        ];
+        for (f, v) in s.iter_mut().zip([0.0, 0.9, 0.2, 0.95]) {
+            f.still = v;
+        }
+        assert!((shot_visual(&s, 0.0, 1.0).still - 0.9).abs() < 1e-6);
     }
 
     #[test]
