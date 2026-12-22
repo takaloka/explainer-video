@@ -5,6 +5,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+readme = "README.md"
+keywords = ["video", "llm", "ffmpeg", "whisper", "multimodal"]
+categories = ["multimedia::video", "command-line-utilities"]
 
 [features]
 default = []
