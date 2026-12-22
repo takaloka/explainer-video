@@ -188,8 +188,10 @@ pub fn describe(
     let objects = describe_objects(&known, w, h);
     // Cukup bila separuh pasang terukur, atau bila bagian terukur sendiri
     // cukup panjang (misalnya potongan ke layar polos yang tidak terdeteksi).
+    // Kurang dari satu run minimal (1 s) terukur: tidak cukup untuk disebut gerak.
     let min_known = (MIN_KNOWN_S * PROXY_FPS).round() as usize;
-    if known.is_empty() || (known.len() * 2 < inside.len() && known.len() < min_known) {
+    let min_run = (MIN_RUN_S * PROXY_FPS).round() as usize;
+    if known.len() < min_run || (known.len() * 2 < inside.len() && known.len() < min_known) {
         return MotionText {
             camera: None,
             objects,
@@ -475,6 +477,16 @@ mod tests {
             }
         });
         assert_eq!(cam(&s, 0.0, 8.0).as_deref(), Some("geser ke kanan"));
+    }
+
+    #[test]
+    fn very_short_segment_has_no_camera() {
+        // 0,75 s: hanya 2 pasang terukur, terlalu sedikit untuk disebut gerak.
+        let s = seq(0.0, 3, |_| m(-12.0, 0.0, 1.0));
+        assert_eq!(cam(&s, 0.0, 0.75), None);
+        // 1 s (4 pasang) sudah cukup.
+        let s = seq(0.0, 4, |_| m(-12.0, 0.0, 1.0));
+        assert_eq!(cam(&s, 0.0, 1.0).as_deref(), Some("geser ke kanan cepat"));
     }
 
     #[test]
