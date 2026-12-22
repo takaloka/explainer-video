@@ -11,6 +11,16 @@ use crate::{Error, Result};
 /// Ambang `scdet` bawaan FFmpeg.
 pub const DEFAULT_THRESHOLD: f64 = 10.0;
 
+/// Skor di bawah ambang tetap dihitung potongan bila setinggi ini dan
+/// terisolasi: paling sedikit [`ISOLATED_RATIO`] kali skor tertinggi frame lain
+/// dalam [`ISOLATED_WINDOW_S`]. Menangkap potongan antar klip yang komposisinya
+/// mirip (skor 5 sampai 9 pada video asli) tanpa menangkap gulir layar atau
+/// gerak cepat, yang skornya tinggi berturut-turut. Dikalibrasi dengan set
+/// video asli `eval/` (lihat README).
+pub const ISOLATED_MIN_SCORE: f64 = 5.0;
+pub const ISOLATED_RATIO: f64 = 3.0;
+pub const ISOLATED_WINDOW_S: f64 = 1.0;
+
 /// Potongan lebih dekat dari ini ke tepi video atau ke potongan lain diabaikan.
 pub const MIN_SHOT_S: f64 = 0.25;
 
@@ -36,6 +46,58 @@ pub fn parse_scdet(output: &str) -> Vec<f64> {
                 .filter(|v| v.is_finite());
         } else if line.starts_with("lavfi.scd.time=") {
             cuts.extend(current.take());
+        }
+    }
+    cuts
+}
+
+/// Ambil (waktu, skor) setiap frame dari keluaran `metadata=mode=print` setelah `scdet`.
+pub fn parse_scdet_scores(output: &str) -> Vec<(f64, f64)> {
+    let mut current: Option<f64> = None;
+    let mut out = Vec::new();
+    for line in output.lines() {
+        let line = line.trim();
+        if line.starts_with("frame:") {
+            current = line
+                .split_whitespace()
+                .find_map(|tok| tok.strip_prefix("pts_time:"))
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite());
+        } else if let Some(v) = line.strip_prefix("lavfi.scd.score=")
+            && let (Some(t), Ok(score)) = (current.take(), v.parse::<f64>())
+            && score.is_finite()
+        {
+            out.push((t, score));
+        }
+    }
+    out
+}
+
+/// Waktu potongan dari skor per frame: skor ≥ `threshold`, atau skor rendah
+/// yang terisolasi (lihat [`ISOLATED_MIN_SCORE`]).
+pub fn cuts_from_scores(frames: &[(f64, f64)], threshold: f64) -> Vec<f64> {
+    let mut cuts = Vec::new();
+    let mut lo = 0;
+    for (i, &(t, s)) in frames.iter().enumerate() {
+        while frames[lo].0 < t - ISOLATED_WINDOW_S {
+            lo += 1;
+        }
+        if s >= threshold {
+            cuts.push(t);
+            continue;
+        }
+        if s < ISOLATED_MIN_SCORE.min(threshold) {
+            continue;
+        }
+        let neighbours = frames[lo..]
+            .iter()
+            .enumerate()
+            .take_while(|(_, f)| f.0 <= t + ISOLATED_WINDOW_S)
+            .filter(|(j, _)| lo + j != i)
+            .map(|(_, f)| f.1)
+            .fold(0.0f64, f64::max);
+        if s >= ISOLATED_RATIO * neighbours {
+            cuts.push(t);
         }
     }
     cuts
@@ -103,7 +165,10 @@ pub fn detect_cuts(path: &Path, stream: usize, threshold: f64) -> Result<Vec<f64
             a("-"),
         ],
     )?;
-    Ok(parse_scdet(&String::from_utf8_lossy(&out)))
+    Ok(cuts_from_scores(
+        &parse_scdet_scores(&String::from_utf8_lossy(&out)),
+        threshold,
+    ))
 }
 
 #[cfg(test)]
@@ -128,6 +193,59 @@ lavfi.scd.time=4.04
 
     fn spans(shots: &[Shot]) -> Vec<(u32, f64, f64)> {
         shots.iter().map(|s| (s.id, s.start_s, s.end_s)).collect()
+    }
+
+    fn frames(scores: &[f64], fps: f64) -> Vec<(f64, f64)> {
+        scores
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| (i as f64 / fps, s))
+            .collect()
+    }
+
+    #[test]
+    fn parses_scores_of_every_frame() {
+        assert_eq!(
+            parse_scdet_scores(SAMPLE),
+            vec![(0.0, 0.0), (2.0, 26.36), (2.04, 0.0), (4.04, 20.305)]
+        );
+    }
+
+    #[test]
+    fn score_at_threshold_is_always_a_cut() {
+        let mut s = vec![0.2; 40];
+        s[20] = 12.0;
+        s[21] = 11.0;
+        assert_eq!(cuts_from_scores(&frames(&s, 10.0), 10.0), vec![2.0, 2.1]);
+    }
+
+    #[test]
+    fn isolated_low_score_is_a_cut() {
+        // Potongan antar klip yang komposisinya mirip (video pengemudi): 5,8 di antara skor <= 0,6.
+        let mut s = vec![0.3; 60];
+        s[25] = 0.6;
+        s[30] = 5.8;
+        assert_eq!(cuts_from_scores(&frames(&s, 10.0), 10.0), vec![3.0]);
+    }
+
+    #[test]
+    fn steady_scrolling_is_not_a_cut() {
+        // Gulir layar: skor sekitar 5,7 berulang tiap frame.
+        let s: Vec<f64> = (0..60).map(|i| 5.0 + (i % 3) as f64 * 0.4).collect();
+        assert!(cuts_from_scores(&frames(&s, 4.0), 10.0).is_empty());
+    }
+
+    #[test]
+    fn low_score_near_other_activity_is_not_a_cut() {
+        // Kilau matahari: 4,7 dengan tetangga 3,4 dalam satu detik.
+        let mut s = vec![0.1; 60];
+        s[20] = 3.4;
+        s[26] = 4.7;
+        assert!(cuts_from_scores(&frames(&s, 10.0), 10.0).is_empty());
+        // Di bawah skor minimal tetap bukan potongan walau terisolasi.
+        let mut s = vec![0.0; 60];
+        s[30] = 4.9;
+        assert!(cuts_from_scores(&frames(&s, 10.0), 10.0).is_empty());
     }
 
     #[test]
