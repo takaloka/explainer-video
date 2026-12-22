@@ -225,10 +225,10 @@ Aturan:
 ## Tes
 
 ```bash
-cargo test --workspace                                                # 331 tes (203 dari Fase 1 dan 2, 47 dari kalibrasi)
-cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 342 tes (tes model asli jalan bila variabel di bawah diisi)
-cargo test --workspace --features vbridge-core/ocr,vbridge-cli/ocr    # 335 tes
-cargo test --workspace --all-features                                 # 350 tes
+cargo test --workspace                                                # 332 tes (203 dari Fase 1 dan 2, 48 dari kalibrasi)
+cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 343 tes (tes model asli jalan bila variabel di bawah diisi)
+cargo test --workspace --features vbridge-core/ocr,vbridge-cli/ocr    # 336 tes
+cargo test --workspace --all-features                                 # 352 tes
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
 ```
