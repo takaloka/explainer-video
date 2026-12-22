@@ -32,6 +32,9 @@ pub struct FrameStat {
     /// (frame pertama 0). Layar komputer hampir seluruhnya persis sama;
     /// kamera, bahkan yang diam, punya derau.
     pub still: f32,
+    /// Porsi piksel yang sama persis dengan tetangga kanan dan bawahnya, 0..1.
+    /// Grafis buatan komputer punya bidang warna rata; foto kamera hampir tidak.
+    pub flat: f32,
     /// Gerak global dari frame proxy sebelumnya (frame pertama `None`).
     pub motion: Option<crate::motion::GlobalMotion>,
 }
@@ -47,6 +50,8 @@ pub struct VisualStats {
     pub text_density: f32,
     /// Median [`FrameStat::still`] di dalam shot (tanpa frame pertama).
     pub still: f32,
+    /// Median [`FrameStat::flat`] di dalam shot.
+    pub flat: f32,
 }
 
 /// Rerata |a-b| per piksel, 0..1.
@@ -70,6 +75,24 @@ pub fn still_fraction(a: &[u8], b: &[u8]) -> f32 {
         return 0.0;
     }
     a.iter().zip(b).filter(|(x, y)| x == y).count() as f32 / n as f32
+}
+
+/// Porsi piksel (tanpa kolom kanan dan baris bawah) yang nilainya sama
+/// persis dengan tetangga kanan dan bawahnya.
+pub fn flat_fraction(gray: &[u8], w: usize, h: usize) -> f32 {
+    if w < 2 || h < 2 || gray.len() < w * h {
+        return 0.0;
+    }
+    let mut flat = 0usize;
+    for y in 0..h - 1 {
+        for x in 0..w - 1 {
+            let p = gray[y * w + x];
+            if p == gray[y * w + x + 1] && p == gray[(y + 1) * w + x] {
+                flat += 1;
+            }
+        }
+    }
+    flat as f32 / ((w - 1) * (h - 1)) as f32
 }
 
 /// dHash: kecilkan ke 9×8 lalu bandingkan piksel bertetangga mendatar.
@@ -176,6 +199,7 @@ pub fn proxy_stats(path: &Path, info: &MediaInfo) -> Result<Vec<FrameStat>> {
                 hash: dhash(frame, w, h),
                 edges: edge_density(frame, w, h),
                 still: prev.as_deref().map_or(0.0, |p| still_fraction(p, frame)),
+                flat: flat_fraction(frame, w, h),
                 motion: prev
                     .as_deref()
                     .map(|p| crate::motion::estimate(p, frame, w, h)),
@@ -200,10 +224,14 @@ pub fn shot_visual(stats: &[FrameStat], start_s: f64, end_s: f64) -> VisualStats
         return VisualStats::default();
     }
     let text_density = inside.iter().map(|f| f.edges).sum::<f32>() / inside.len() as f32;
+    let mut flats: Vec<f32> = inside.iter().map(|f| f.flat).collect();
+    flats.sort_by(|a, b| a.total_cmp(b));
+    let flat = flats[flats.len() / 2];
     let diffs: Vec<f32> = inside.iter().skip(1).map(|f| f.diff).collect();
     if diffs.is_empty() {
         return VisualStats {
             text_density,
+            flat,
             ..VisualStats::default()
         };
     }
@@ -215,6 +243,7 @@ pub fn shot_visual(stats: &[FrameStat], start_s: f64, end_s: f64) -> VisualStats
         change_rate: diffs.iter().filter(|d| **d > CHANGE_DIFF).count() as f32 / n,
         text_density,
         still: still[still.len() / 2],
+        flat,
     }
 }
 
@@ -229,6 +258,7 @@ mod tests {
             hash: 0,
             edges,
             still: 0.0,
+            flat: 0.0,
             motion: None,
         }
     }
@@ -262,6 +292,28 @@ mod tests {
         assert_eq!(still_fraction(&[1, 2, 3, 4], &[1, 2, 3, 4]), 1.0);
         assert_eq!(still_fraction(&[1, 2, 3, 4], &[1, 3, 3, 9]), 0.5);
         assert_eq!(still_fraction(&[], &[]), 0.0);
+    }
+
+    #[test]
+    fn flat_fraction_counts_pixels_equal_to_right_and_lower_neighbours() {
+        assert_eq!(flat_fraction(&[7; 16], 4, 4), 1.0);
+        // Kolom kiri berbeda: piksel (0,y) tidak rata ke kanan.
+        let img: Vec<u8> = (0..16).map(|i| if i % 4 == 0 { 0 } else { 9 }).collect();
+        assert!((flat_fraction(&img, 4, 4) - 6.0 / 9.0).abs() < 1e-6);
+        assert_eq!(flat_fraction(&[1, 2], 2, 1), 0.0);
+    }
+
+    #[test]
+    fn shot_flat_is_median_of_all_frames() {
+        let mut s = [
+            stat(0.0, 0.0, 0.0),
+            stat(0.25, 0.0, 0.0),
+            stat(0.5, 0.0, 0.0),
+        ];
+        for (f, v) in s.iter_mut().zip([0.8, 0.1, 0.5]) {
+            f.flat = v;
+        }
+        assert!((shot_visual(&s, 0.0, 1.0).flat - 0.5).abs() < 1e-6);
     }
 
     #[test]

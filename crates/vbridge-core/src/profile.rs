@@ -57,6 +57,10 @@ pub const TALK_MIN_FACE_AREA: f32 = 0.015;
 pub const TALK_MIN_SHOT_S: f64 = 8.0;
 /// Motion graphics: porsi frame berubah minimal.
 pub const MG_MIN_CHANGE: f32 = 0.5;
+/// Motion graphics: median porsi piksel rata minimal. Grafis asli 0,34 ke atas
+/// (ikon dan gambar iklan), rekaman kamera yang detailnya berubah 0,06 sampai
+/// 0,12 (dasbor mobil, teks di atas video genggam).
+pub const MG_MIN_FLAT: f32 = 0.25;
 /// Aksi: gerak minimal.
 pub const ACTION_MIN_MOTION: f32 = 0.08;
 
@@ -87,7 +91,7 @@ pub fn classify(f: &ShotFeatures) -> Profile {
         .is_some_and(|fs| fs.faces >= 1 && fs.largest_area >= TALK_MIN_FACE_AREA);
     let screen =
         v.still >= SCREEN_MIN_STILL && v.motion < SCREEN_MAX_MOTION && texty && !large_face;
-    let graphics = texty && v.change_rate >= MG_MIN_CHANGE;
+    let graphics = texty && v.change_rate >= MG_MIN_CHANGE && v.flat >= MG_MIN_FLAT;
     let action = v.motion >= ACTION_MIN_MOTION;
     let visual_rule = if screen {
         Some(Profile::ScreenRecording)
@@ -149,6 +153,7 @@ mod tests {
                 change_rate: change,
                 text_density: text,
                 still: 1.0,
+                flat: 1.0,
             },
             faces: None,
             speech_ratio: Some(0.3),
@@ -206,6 +211,16 @@ mod tests {
         // hanya 62% piksel persis sama dengan frame sebelumnya.
         let mut f = feat(0.005, 0.0, 0.087);
         f.visual.still = 0.62;
+        assert_eq!(classify(&f), Profile::Cinematic);
+    }
+
+    #[test]
+    fn camera_footage_with_changing_detail_is_not_motion_graphics() {
+        // Dasbor mobil asli: tepi padat dan 60% frame berubah (jalan di
+        // jendela), tetapi hanya 6% piksel rata; grafis asli 34% ke atas.
+        let mut f = feat(0.023, 0.6, 0.11);
+        f.visual.still = 0.31;
+        f.visual.flat = 0.06;
         assert_eq!(classify(&f), Profile::Cinematic);
     }
 
