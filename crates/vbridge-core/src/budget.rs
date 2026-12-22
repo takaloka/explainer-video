@@ -28,25 +28,32 @@ pub fn clean_transcript(text: &str) -> String {
     out.join(" ")
 }
 
-/// Urutan masuk frame: prioritas turun; di dalam satu prioritas, urutan yang
-/// membuat setiap awalan tersebar merata dalam waktu.
+/// Urutan masuk frame: prioritas turun; di dalam satu prioritas, berulang kali
+/// frame yang paling jauh dalam waktu dari semua frame yang sudah masuk
+/// (termasuk yang berprioritas lebih tinggi), seri: yang lebih awal.
 pub fn priority_order(frames: &[(f64, u8)]) -> Vec<usize> {
     let mut priorities: Vec<u8> = frames.iter().map(|f| f.1).collect();
     priorities.sort_unstable_by(|a, b| b.cmp(a));
     priorities.dedup();
-    let mut order = Vec::with_capacity(frames.len());
+    let mut order: Vec<usize> = Vec::with_capacity(frames.len());
     for p in priorities {
-        let mut group: Vec<usize> = (0..frames.len()).filter(|&i| frames[i].1 == p).collect();
-        group.sort_by(|&a, &b| frames[a].0.total_cmp(&frames[b].0));
-        let n = group.len();
-        let mut taken = vec![false; n];
-        for k in 1..=n {
-            for pos in crate::pack::select_evenly(n, k) {
-                if !taken[pos] {
-                    taken[pos] = true;
-                    order.push(group[pos]);
+        let mut left: Vec<usize> = (0..frames.len()).filter(|&i| frames[i].1 == p).collect();
+        left.sort_by(|&a, &b| frames[a].0.total_cmp(&frames[b].0));
+        while !left.is_empty() {
+            // Paling jauh dari semua frame yang sudah masuk (seri: yang lebih awal).
+            let gap = |i: usize| {
+                order
+                    .iter()
+                    .map(|&j| (frames[i].0 - frames[j].0).abs())
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let mut best = 0;
+            for k in 1..left.len() {
+                if gap(left[k]) > gap(left[best]) {
+                    best = k;
                 }
             }
+            order.push(left.remove(best));
         }
     }
     order
@@ -130,6 +137,15 @@ mod tests {
     }
 
     #[test]
+    fn lower_priority_frames_fill_the_largest_time_gaps() {
+        // Kamera parkir asli: awal shot di 3,25 s (orang), lalu puncak objek
+        // 7,75 (orang lagi), 16,25 (mobil putih), 28,25 (pesepeda), 46,25.
+        // Dulu tersebar per indeks: 7,75 dan 46,25 dulu, mobil putih kalah.
+        let frames = [(3.25, 4), (7.75, 3), (16.25, 3), (28.25, 3), (46.25, 3)];
+        assert_eq!(&priority_order(&frames)[..4], &[0, 4, 3, 2]);
+    }
+
+    #[test]
     fn priority_then_spread() {
         // Waktu dan prioritas; indeks 1 dan 4 berprioritas tertinggi.
         let frames = [
@@ -144,9 +160,10 @@ mod tests {
         let order = priority_order(&frames);
         assert_eq!(order.len(), 7);
         assert_eq!(&order[..2], &[1, 4]);
-        // Interval: awalan dua yang pertama adalah ujung-ujungnya, lalu yang di tengah.
-        assert_eq!(&order[2..4], &[0, 6]);
-        assert_eq!(order[4], 3);
+        // Lalu celah terbesar dari 1 s dan 4 s: 6 s (jarak 2), kemudian yang
+        // berjarak 1 dari urutan paling awal.
+        assert_eq!(&order[2..4], &[6, 0]);
+        assert_eq!(order[4], 2);
         let mut sorted = order.clone();
         sorted.sort();
         assert_eq!(sorted, (0..7).collect::<Vec<_>>());
