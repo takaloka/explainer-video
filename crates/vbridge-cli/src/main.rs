@@ -68,6 +68,87 @@ enum OcrEngine {
     Ppocr,
 }
 
+/// Opsi analisis, dipakai `analyze` dan `serve`.
+#[derive(clap::Args, Clone)]
+struct AnalyzeArgs {
+    /// Model Whisper format ggml (butuh build dengan --features whisper).
+    #[arg(long)]
+    pub whisper_model: Option<PathBuf>,
+    /// Kode bahasa untuk Whisper, misalnya `id`. Kosong = deteksi otomatis.
+    #[arg(long)]
+    pub language: Option<String>,
+    /// Cara memilih frame.
+    #[arg(long, value_enum, default_value_t = Sampler::Adaptive)]
+    pub sampler: Sampler,
+    /// Sisi panjang frame dalam piksel. Tanpa ini: per profil (adaptive)
+    /// atau 768 (fixed).
+    #[arg(long)]
+    pub long_side: Option<u32>,
+    /// Model Silero VAD (`silero_vad.onnx`, butuh build --features onnx).
+    /// Tanpa ini dipakai VAD energi.
+    #[arg(long)]
+    pub vad_model: Option<PathBuf>,
+    /// Model wajah UltraFace (`version-RFB-320.onnx`, butuh build --features onnx).
+    #[arg(long)]
+    pub face_model: Option<PathBuf>,
+    /// Bedakan pembicara (label S1, S2, ... di transkrip). Tanpa
+    /// --speaker-model dipakai MFCC tanpa model.
+    #[arg(long)]
+    pub diarize: bool,
+    /// Model embedding pembicara CAM++ WeSpeaker
+    /// (`wespeaker_en_voxceleb_CAM++.onnx`, butuh build --features onnx).
+    /// Menyalakan --diarize.
+    #[arg(long)]
+    pub speaker_model: Option<PathBuf>,
+    /// Paksa jumlah pembicara. Menyalakan --diarize.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub num_speakers: Option<u32>,
+    /// Pustaka ONNX Runtime (libonnxruntime.so/.dylib/onnxruntime.dll).
+    /// Tanpa ini dipakai variabel lingkungan ORT_DYLIB_PATH.
+    #[arg(long)]
+    pub onnxruntime: Option<PathBuf>,
+    /// Model deteksi teks ocrs (`text-detection.onnx`, butuh build --features ocr).
+    /// Bersama --ocr-rec-model menyalakan OCR teks layar.
+    #[arg(long, requires = "ocr_rec_model")]
+    pub ocr_det_model: Option<PathBuf>,
+    /// Model pengenalan teks ocrs (`text-recognition.onnx`).
+    #[arg(long, requires = "ocr_det_model")]
+    pub ocr_rec_model: Option<PathBuf>,
+    /// Mesin OCR untuk --ocr-det-model dan --ocr-rec-model.
+    #[arg(long, value_enum, default_value_t = OcrEngine::Ocrs)]
+    pub ocr_engine: OcrEngine,
+    /// Ambang scdet 0 sampai 100; makin kecil makin peka.
+    #[arg(long, default_value_t = vbridge_core::shots::DEFAULT_THRESHOLD)]
+    pub scene_threshold: f64,
+    /// Panjang maksimal satu segmen dalam detik.
+    #[arg(long, default_value_t = vbridge_core::timeline::DEFAULT_MAX_SEGMENT_S)]
+    pub max_segment: f64,
+    /// Folder cache per modul (transkrip, VAD, shot, proxy, wajah, OCR).
+    /// Bawaan: folder cache sistem (`~/.cache/vbridge`, `~/Library/Caches/vbridge`,
+    /// `%LOCALAPPDATA%\vbridge\cache`).
+    #[arg(long, conflicts_with = "no_cache")]
+    pub cache_dir: Option<PathBuf>,
+    /// Jangan baca atau tulis cache.
+    #[arg(long)]
+    pub no_cache: bool,
+    /// Pakai GPU bila ada: sama dengan --hwaccel auto --onnx-device auto.
+    /// Whisper memakai GPU bila vbridge dibangun dengan fitur whisper-cuda,
+    /// whisper-metal, whisper-vulkan atau whisper-hipblas.
+    #[arg(long)]
+    pub gpu: bool,
+    /// Decode video dengan GPU: none, auto, cuda, videotoolbox, d3d11va,
+    /// vaapi, qsv. Yang tidak bisa dipakai jatuh ke CPU dengan catatan.
+    #[arg(long)]
+    pub hwaccel: Option<vbridge_core::gpu::Hwaccel>,
+    /// Perangkat model ONNX: cpu, auto, cuda, tensorrt, coreml, directml.
+    /// Yang tidak tersedia di ONNX Runtime jatuh ke CPU.
+    #[arg(long)]
+    pub onnx_device: Option<vbridge_core::gpu::OnnxDevice>,
+    /// Paksa Whisper di CPU walaupun dibangun dengan fitur GPU.
+    #[arg(long)]
+    pub whisper_cpu: bool,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Analisis video: tulis <OUT>/timeline.json dan <OUT>/frames/.
@@ -77,82 +158,8 @@ enum Command {
         /// Folder keluaran.
         #[arg(short, long)]
         out: PathBuf,
-        /// Model Whisper format ggml (butuh build dengan --features whisper).
-        #[arg(long)]
-        whisper_model: Option<PathBuf>,
-        /// Kode bahasa untuk Whisper, misalnya `id`. Kosong = deteksi otomatis.
-        #[arg(long)]
-        language: Option<String>,
-        /// Cara memilih frame.
-        #[arg(long, value_enum, default_value_t = Sampler::Adaptive)]
-        sampler: Sampler,
-        /// Sisi panjang frame dalam piksel. Tanpa ini: per profil (adaptive)
-        /// atau 768 (fixed).
-        #[arg(long)]
-        long_side: Option<u32>,
-        /// Model Silero VAD (`silero_vad.onnx`, butuh build --features onnx).
-        /// Tanpa ini dipakai VAD energi.
-        #[arg(long)]
-        vad_model: Option<PathBuf>,
-        /// Model wajah UltraFace (`version-RFB-320.onnx`, butuh build --features onnx).
-        #[arg(long)]
-        face_model: Option<PathBuf>,
-        /// Bedakan pembicara (label S1, S2, ... di transkrip). Tanpa
-        /// --speaker-model dipakai MFCC tanpa model.
-        #[arg(long)]
-        diarize: bool,
-        /// Model embedding pembicara CAM++ WeSpeaker
-        /// (`wespeaker_en_voxceleb_CAM++.onnx`, butuh build --features onnx).
-        /// Menyalakan --diarize.
-        #[arg(long)]
-        speaker_model: Option<PathBuf>,
-        /// Paksa jumlah pembicara. Menyalakan --diarize.
-        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
-        num_speakers: Option<u32>,
-        /// Pustaka ONNX Runtime (libonnxruntime.so/.dylib/onnxruntime.dll).
-        /// Tanpa ini dipakai variabel lingkungan ORT_DYLIB_PATH.
-        #[arg(long)]
-        onnxruntime: Option<PathBuf>,
-        /// Model deteksi teks ocrs (`text-detection.onnx`, butuh build --features ocr).
-        /// Bersama --ocr-rec-model menyalakan OCR teks layar.
-        #[arg(long, requires = "ocr_rec_model")]
-        ocr_det_model: Option<PathBuf>,
-        /// Model pengenalan teks ocrs (`text-recognition.onnx`).
-        #[arg(long, requires = "ocr_det_model")]
-        ocr_rec_model: Option<PathBuf>,
-        /// Mesin OCR untuk --ocr-det-model dan --ocr-rec-model.
-        #[arg(long, value_enum, default_value_t = OcrEngine::Ocrs)]
-        ocr_engine: OcrEngine,
-        /// Ambang scdet 0 sampai 100; makin kecil makin peka.
-        #[arg(long, default_value_t = vbridge_core::shots::DEFAULT_THRESHOLD)]
-        scene_threshold: f64,
-        /// Panjang maksimal satu segmen dalam detik.
-        #[arg(long, default_value_t = vbridge_core::timeline::DEFAULT_MAX_SEGMENT_S)]
-        max_segment: f64,
-        /// Folder cache per modul (transkrip, VAD, shot, proxy, wajah, OCR).
-        /// Bawaan: folder cache sistem (`~/.cache/vbridge`, `~/Library/Caches/vbridge`,
-        /// `%LOCALAPPDATA%\vbridge\cache`).
-        #[arg(long, conflicts_with = "no_cache")]
-        cache_dir: Option<PathBuf>,
-        /// Jangan baca atau tulis cache.
-        #[arg(long)]
-        no_cache: bool,
-        /// Pakai GPU bila ada: sama dengan --hwaccel auto --onnx-device auto.
-        /// Whisper memakai GPU bila vbridge dibangun dengan fitur whisper-cuda,
-        /// whisper-metal, whisper-vulkan atau whisper-hipblas.
-        #[arg(long)]
-        gpu: bool,
-        /// Decode video dengan GPU: none, auto, cuda, videotoolbox, d3d11va,
-        /// vaapi, qsv. Yang tidak bisa dipakai jatuh ke CPU dengan catatan.
-        #[arg(long)]
-        hwaccel: Option<vbridge_core::gpu::Hwaccel>,
-        /// Perangkat model ONNX: cpu, auto, cuda, tensorrt, coreml, directml.
-        /// Yang tidak tersedia di ONNX Runtime jatuh ke CPU.
-        #[arg(long)]
-        onnx_device: Option<vbridge_core::gpu::OnnxDevice>,
-        /// Paksa Whisper di CPU walaupun dibangun dengan fitur GPU.
-        #[arg(long)]
-        whisper_cpu: bool,
+        #[command(flatten)]
+        args: AnalyzeArgs,
     },
     /// Kirim payload hasil `pack` ke API model dengan kunci Anda sendiri
     /// (ANTHROPIC_API_KEY, atau GEMINI_API_KEY untuk gemini) dan cetak jawabannya.
@@ -258,6 +265,100 @@ enum Command {
         #[arg(short, long)]
         out: PathBuf,
     },
+}
+
+/// Model, cache dan opsi analisis yang sudah dimuat.
+struct Prepared {
+    opts: AnalyzeOptions,
+    transcriber: Option<Box<dyn Transcriber>>,
+    vad: Option<Box<dyn VoiceDetector>>,
+    faces: Option<Box<dyn FaceDetector>>,
+    speaker: Option<Box<dyn SpeakerEmbedder>>,
+    ocr: Option<Box<dyn vbridge_core::ocr::TextReader>>,
+    cache: Option<vbridge_core::cache::Cache>,
+    onnx_device: vbridge_core::gpu::OnnxDevice,
+}
+
+impl Prepared {
+    fn engines(&self) -> Engines<'_> {
+        Engines {
+            transcriber: self.transcriber.as_deref(),
+            vad: self.vad.as_deref(),
+            faces: self.faces.as_deref(),
+            speaker: self.speaker.as_deref(),
+            ocr: self.ocr.as_deref(),
+            cache: self.cache.as_ref(),
+        }
+    }
+}
+
+/// Periksa opsi dan muat model.
+fn prepare(args: &AnalyzeArgs) -> Result<Prepared> {
+    use vbridge_core::gpu::{Hwaccel, OnnxDevice};
+    let a = args.clone();
+    let hwaccel = a
+        .hwaccel
+        .unwrap_or(if a.gpu { Hwaccel::Auto } else { Hwaccel::None });
+    let onnx_device = a.onnx_device.unwrap_or(if a.gpu {
+        OnnxDevice::Auto
+    } else {
+        OnnxDevice::Cpu
+    });
+    let adaptive = a.sampler == Sampler::Adaptive;
+    if !adaptive && (a.vad_model.is_some() || a.face_model.is_some()) {
+        bail!("--vad-model dan --face-model hanya dipakai dengan --sampler adaptive");
+    }
+    let diarize = a.diarize || a.speaker_model.is_some() || a.num_speakers.is_some();
+    if !adaptive && diarize {
+        bail!(
+            "--diarize, --speaker-model dan --num-speakers hanya dipakai dengan --sampler adaptive"
+        );
+    }
+    if !adaptive && a.ocr_det_model.is_some() {
+        bail!("--ocr-det-model dan --ocr-rec-model hanya dipakai dengan --sampler adaptive");
+    }
+    let transcriber = load_transcriber(
+        a.whisper_model.as_ref(),
+        a.language.as_deref(),
+        !a.whisper_cpu,
+    )?;
+    #[cfg(feature = "onnx")]
+    vbridge_core::onnx::set_device(onnx_device);
+    let (vad, faces, speaker) = load_detectors(
+        a.vad_model.as_ref(),
+        a.face_model.as_ref(),
+        a.speaker_model.as_ref(),
+        a.onnxruntime.as_ref(),
+    )?;
+    let ocr = load_ocr(
+        a.ocr_engine,
+        a.ocr_det_model.as_ref(),
+        a.ocr_rec_model.as_ref(),
+        a.onnxruntime.as_ref(),
+    )?;
+    let cache = open_cache(a.cache_dir, a.no_cache)?;
+    let opts = AnalyzeOptions {
+        long_side: a
+            .long_side
+            .unwrap_or(vbridge_core::frames::DEFAULT_LONG_SIDE),
+        scene_threshold: a.scene_threshold,
+        max_segment_s: a.max_segment,
+        adaptive,
+        fixed_long_side: a.long_side.is_some(),
+        diarize,
+        num_speakers: a.num_speakers.map(|n| n as usize),
+        hwaccel,
+    };
+    Ok(Prepared {
+        opts,
+        transcriber,
+        vad,
+        faces,
+        speaker,
+        ocr,
+        cache,
+        onnx_device,
+    })
 }
 
 /// Payload yang sudah disusun.
@@ -597,93 +698,22 @@ fn open_cache(dir: Option<PathBuf>, off: bool) -> Result<Option<vbridge_core::ca
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::Analyze {
-            video,
-            out,
-            whisper_model,
-            language,
-            sampler,
-            long_side,
-            vad_model,
-            face_model,
-            diarize,
-            speaker_model,
-            num_speakers,
-            onnxruntime,
-            ocr_det_model,
-            ocr_rec_model,
-            ocr_engine,
-            scene_threshold,
-            max_segment,
-            cache_dir,
-            no_cache,
-            gpu,
-            hwaccel,
-            onnx_device,
-            whisper_cpu,
-        } => {
-            use vbridge_core::gpu::{Hwaccel, OnnxDevice};
-            let hwaccel = hwaccel.unwrap_or(if gpu { Hwaccel::Auto } else { Hwaccel::None });
-            let onnx_device = onnx_device.unwrap_or(if gpu {
-                OnnxDevice::Auto
-            } else {
-                OnnxDevice::Cpu
-            });
+        Command::Analyze { video, out, args } => {
             // Cek video dulu, supaya model yang besar tidak dimuat percuma.
             if !video.is_file() {
                 bail!("file video tidak ditemukan: {}", video.display());
             }
-            let adaptive = sampler == Sampler::Adaptive;
-            if !adaptive && (vad_model.is_some() || face_model.is_some()) {
-                bail!("--vad-model dan --face-model hanya dipakai dengan --sampler adaptive");
-            }
-            let diarize = diarize || speaker_model.is_some() || num_speakers.is_some();
-            if !adaptive && diarize {
-                bail!(
-                    "--diarize, --speaker-model dan --num-speakers hanya dipakai dengan --sampler adaptive"
-                );
-            }
-            if !adaptive && ocr_det_model.is_some() {
-                bail!(
-                    "--ocr-det-model dan --ocr-rec-model hanya dipakai dengan --sampler adaptive"
-                );
-            }
-            let transcriber =
-                load_transcriber(whisper_model.as_ref(), language.as_deref(), !whisper_cpu)?;
-            #[cfg(feature = "onnx")]
-            vbridge_core::onnx::set_device(onnx_device);
-            let (vad, faces, speaker) = load_detectors(
-                vad_model.as_ref(),
-                face_model.as_ref(),
-                speaker_model.as_ref(),
-                onnxruntime.as_ref(),
-            )?;
-            let ocr = load_ocr(
-                ocr_engine,
-                ocr_det_model.as_ref(),
-                ocr_rec_model.as_ref(),
-                onnxruntime.as_ref(),
-            )?;
-            let cache = open_cache(cache_dir, no_cache)?;
-            let opts = AnalyzeOptions {
-                long_side: long_side.unwrap_or(vbridge_core::frames::DEFAULT_LONG_SIDE),
-                scene_threshold,
-                max_segment_s: max_segment,
-                adaptive,
-                fixed_long_side: long_side.is_some(),
-                diarize,
-                num_speakers: num_speakers.map(|n| n as usize),
-                hwaccel,
-            };
-            let engines = Engines {
-                transcriber: transcriber.as_deref(),
-                vad: vad.as_deref(),
-                faces: faces.as_deref(),
-                speaker: speaker.as_deref(),
-                ocr: ocr.as_deref(),
-                cache: cache.as_ref(),
-            };
-            let a = analyze_with(&video, &out, &opts, &engines)
+            let prepared = prepare(&args)?;
+            let (opts, engines) = (&prepared.opts, prepared.engines());
+            let (transcriber, ocr, cache) = (&prepared.transcriber, &prepared.ocr, &prepared.cache);
+            let (diarize, hwaccel, onnx_device, whisper_cpu) = (
+                opts.diarize,
+                opts.hwaccel,
+                prepared.onnx_device,
+                args.whisper_cpu,
+            );
+            let (vad, faces, speaker) = (&prepared.vad, &prepared.faces, &prepared.speaker);
+            let a = analyze_with(&video, &out, opts, &engines)
                 .with_context(|| format!("gagal menganalisis {}", video.display()))?;
             let status = match a.transcript {
                 TranscriptStatus::NotRequested => {
