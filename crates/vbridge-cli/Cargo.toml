@@ -14,6 +14,7 @@ path = "src/main.rs"
 default = []
 whisper = ["vbridge-core/whisper"]
 onnx = ["vbridge-core/onnx"]
+ocr = ["vbridge-core/ocr"]
 
 [dependencies]
 vbridge-core = { path = "../vbridge-core" }

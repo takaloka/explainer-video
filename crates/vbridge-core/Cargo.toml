@@ -10,6 +10,8 @@ license.workspace = true
 default = []
 whisper = ["dep:whisper-rs"]
 onnx = ["dep:ort"]
+# OCR teks layar dengan ocrs (butuh Rust 1.94 karena rten).
+ocr = ["dep:ocrs", "dep:rten"]
 
 [dependencies]
 serde.workspace = true
@@ -20,6 +22,8 @@ base64.workspace = true
 image.workspace = true
 whisper-rs = { workspace = true, optional = true }
 ort = { workspace = true, optional = true }
+ocrs = { workspace = true, optional = true }
+rten = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

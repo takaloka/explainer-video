@@ -1,0 +1,77 @@
+//! Tes OCR asli dengan ocrs. Jalan hanya dengan `--features ocr`; tes yang
+//! butuh file model dilewati bila `VBRIDGE_OCR_DET` atau `VBRIDGE_OCR_REC`
+//! kosong (model `text-detection.onnx` dan `text-recognition.onnx` ocrs).
+#![cfg(feature = "ocr")]
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use vbridge_core::ocr::TextReader;
+use vbridge_core::ocrs_reader::OcrsReader;
+
+fn env_path(var: &str) -> Option<PathBuf> {
+    match std::env::var_os(var) {
+        Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
+        _ => {
+            eprintln!("dilewati: {var} kosong");
+            None
+        }
+    }
+}
+
+fn lower_third_png() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fixtures");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("lower_third.png");
+    if !out.exists() {
+        let ok = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=c=0x334455:s=1280x720")
+            .args(["-frames:v", "1", "-vf"])
+            .arg(
+                "drawtext=font=Sans:text='Narasumber\\: Ketua Komunitas':fontsize=40:fontcolor=white:x=60:y=600:box=1:boxcolor=black@0.6,\
+                 drawtext=font=Sans:text='takaloka.in':fontsize=24:fontcolor=white:x=1100:y=30",
+            )
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+    out
+}
+
+#[test]
+fn missing_model_is_reported() {
+    let err = OcrsReader::new(
+        std::path::Path::new("/tidak/ada/det.onnx"),
+        std::path::Path::new("/tidak/ada/rec.onnx"),
+    )
+    .err()
+    .expect("harus gagal");
+    assert!(err.to_string().contains("/tidak/ada/det.onnx"), "{err}");
+}
+
+#[test]
+fn reads_lower_third() {
+    let (Some(det), Some(rec)) = (env_path("VBRIDGE_OCR_DET"), env_path("VBRIDGE_OCR_REC")) else {
+        return;
+    };
+    let reader = OcrsReader::new(&det, &rec).unwrap();
+    let img = image::open(lower_third_png()).unwrap().into_rgb8();
+    let lines = reader.read(&img).unwrap();
+    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(texts.contains(&"Narasumber: Ketua Komunitas"), "{texts:?}");
+    assert!(texts.contains(&"takaloka.in"), "{texts:?}");
+    let lt = lines
+        .iter()
+        .find(|l| l.text.starts_with("Narasumber"))
+        .unwrap();
+    // Kotak [x0, y0, x1, y1] dalam piksel gambar: teks di x=60, y=600.
+    let [x0, y0, x1, y1] = lt.bbox;
+    assert!(
+        (50..=75).contains(&x0) && (590..=615).contains(&y0),
+        "{:?}",
+        lt.bbox
+    );
+    assert!(x1 > 500 && x1 < 700 && y1 > y0 && y1 < 660, "{:?}", lt.bbox);
+}

@@ -20,4 +20,12 @@ whisper-rs = "0.16"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 assert_cmd = "2.2"
 tempfile = "3"
+ocrs = "0.14"
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic", "std"] }
+
+# Model OCR jauh lebih lambat tanpa optimasi; tes memakai build dev.
+[profile.dev.package.rten]
+opt-level = 3
+[profile.dev.package.ocrs]
+opt-level = 3

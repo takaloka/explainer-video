@@ -10,6 +10,8 @@ pub mod faces;
 pub mod frames;
 pub mod motion;
 pub mod ocr;
+#[cfg(feature = "ocr")]
+pub mod ocrs_reader;
 #[cfg(feature = "onnx")]
 pub mod onnx;
 pub mod pack;
