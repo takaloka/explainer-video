@@ -48,6 +48,9 @@ pub const PERSISTENT_SHARE: f32 = 0.5;
 pub const PERSISTENT_SEGMENTS: usize = 3;
 /// ...dari sekurangnya sekian frame ber-OCR.
 pub const PERSISTENT_MIN_FRAMES: usize = 4;
+/// Baris yang sebagian besar angka dan hanya berbeda angka di kotak yang
+/// sama (jam, skor, penghitung) dicatat paling banyak sekian kali.
+pub const COUNTER_MAX: usize = 5;
 
 /// Apakah frame abu-abu ini perlu dibaca OCR: ada petak (kisi 4×4) yang
 /// tepi tajamnya cukup padat, seperti teks.
@@ -106,20 +109,89 @@ fn levenshtein(a: &[char], b: &[char]) -> usize {
     prev[b.len()]
 }
 
+/// Baris yang sudah dinormalisasi sekali, untuk perbandingan cepat.
+struct Key {
+    chars: Vec<char>,
+    digits: String,
+    /// Teks ternormalisasi dengan angka diganti `#` (pola jam/penghitung).
+    masked: String,
+}
+
+impl Key {
+    fn new(s: &str) -> Self {
+        let n = normalize(s);
+        Self {
+            digits: n.chars().filter(char::is_ascii_digit).collect(),
+            masked: n
+                .chars()
+                .map(|c| if c.is_ascii_digit() { '#' } else { c })
+                .collect(),
+            chars: n.chars().collect(),
+        }
+    }
+
+    /// Sama dengan [`similar`], tanpa menormalisasi ulang.
+    fn similar(&self, other: &Key) -> bool {
+        if self.digits != other.digits {
+            return false;
+        }
+        let (a, b) = (self.chars.len(), other.chars.len());
+        let longest = a.max(b);
+        if longest == 0 {
+            return true;
+        }
+        // Selisih panjang saja sudah melewati batas rasio.
+        if (a.abs_diff(b) as f32) > (1.0 - SIMILAR_RATIO) * longest as f32 {
+            return false;
+        }
+        1.0 - levenshtein(&self.chars, &other.chars) as f32 / longest as f32 >= SIMILAR_RATIO
+    }
+}
+
 /// Dua baris dianggap sama: angkanya persis sama (harga, tanggal) dan
 /// teks ternormalisasinya mirip (rasio Levenshtein ≥ [`SIMILAR_RATIO`]).
 pub fn similar(a: &str, b: &str) -> bool {
-    let (na, nb) = (normalize(a), normalize(b));
-    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
-    if digits(&na) != digits(&nb) {
-        return false;
+    Key::new(a).similar(&Key::new(b))
+}
+
+/// Irisan dibagi gabungan dua kotak.
+fn iou(a: [u32; 4], b: [u32; 4]) -> f32 {
+    let area =
+        |r: [u32; 4]| f64::from(r[2].saturating_sub(r[0])) * f64::from(r[3].saturating_sub(r[1]));
+    let inter = [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ];
+    let i = area(inter);
+    let u = area(a) + area(b) - i;
+    if u <= 0.0 { 0.0 } else { (i / u) as f32 }
+}
+
+/// Indeks yang dikelompokkan menurut angka baris: hanya baris berangka sama
+/// yang bisa mirip, jadi pencarian cukup di satu ember.
+#[derive(Default)]
+struct Index {
+    keys: Vec<Key>,
+    by_digits: std::collections::HashMap<String, Vec<usize>>,
+}
+
+impl Index {
+    fn find(&self, k: &Key) -> Option<usize> {
+        self.by_digits
+            .get(&k.digits)?
+            .iter()
+            .copied()
+            .find(|&i| self.keys[i].similar(k))
     }
-    let (ca, cb): (Vec<char>, Vec<char>) = (na.chars().collect(), nb.chars().collect());
-    let longest = ca.len().max(cb.len());
-    if longest == 0 {
-        return true;
+
+    fn push(&mut self, k: Key) -> usize {
+        let i = self.keys.len();
+        self.by_digits.entry(k.digits.clone()).or_default().push(i);
+        self.keys.push(k);
+        i
     }
-    1.0 - levenshtein(&ca, &cb) as f32 / longest as f32 >= SIMILAR_RATIO
 }
 
 /// Buang teks yang berulang; pindahkan teks yang hampir selalu tampil ke `persistent`.
@@ -127,62 +199,73 @@ pub fn dedupe(frames: &[FrameText], n_segments: usize) -> Deduped {
     let mut order: Vec<&FrameText> = frames.iter().collect();
     order.sort_by(|a, b| a.t_s.total_cmp(&b.t_s));
 
-    // Kelompok baris mirip: wakil, frame yang memuatnya, segmennya.
-    struct Group {
-        text: String,
-        frames: usize,
-        segments: Vec<usize>,
-    }
-    let mut groups: Vec<Group> = Vec::new();
+    // Kelompok baris mirip: wakil, jumlah frame yang memuatnya, segmennya.
+    let mut groups = Index::default();
+    let mut texts: Vec<String> = Vec::new();
+    let mut counts: Vec<(usize, Vec<usize>)> = Vec::new();
     for f in &order {
         let mut seen_here: Vec<usize> = Vec::new();
         for l in &f.lines {
-            let gi = match groups.iter().position(|g| similar(&g.text, &l.text)) {
+            let k = Key::new(&l.text);
+            let gi = match groups.find(&k) {
                 Some(i) => i,
                 None => {
-                    groups.push(Group {
-                        text: l.text.clone(),
-                        frames: 0,
-                        segments: Vec::new(),
-                    });
-                    groups.len() - 1
+                    texts.push(l.text.clone());
+                    counts.push((0, Vec::new()));
+                    groups.push(k)
                 }
             };
             if !seen_here.contains(&gi) {
                 seen_here.push(gi);
-                groups[gi].frames += 1;
-                if !groups[gi].segments.contains(&f.segment) {
-                    groups[gi].segments.push(f.segment);
+                counts[gi].0 += 1;
+                if !counts[gi].1.contains(&f.segment) {
+                    counts[gi].1.push(f.segment);
                 }
             }
         }
     }
     let n_frames = order.iter().filter(|f| !f.lines.is_empty()).count();
-    let persistent: Vec<String> = if n_frames >= PERSISTENT_MIN_FRAMES {
-        groups
-            .iter()
-            .filter(|g| {
-                g.frames as f32 >= PERSISTENT_SHARE * n_frames as f32
-                    && g.segments.len() >= PERSISTENT_SEGMENTS
+    let persistent_idx: Vec<usize> = if n_frames >= PERSISTENT_MIN_FRAMES {
+        (0..texts.len())
+            .filter(|&g| {
+                counts[g].0 as f32 >= PERSISTENT_SHARE * n_frames as f32
+                    && counts[g].1.len() >= PERSISTENT_SEGMENTS
             })
-            .map(|g| g.text.clone())
             .collect()
     } else {
         Vec::new()
     };
+    let persistent: Vec<String> = persistent_idx.iter().map(|&g| texts[g].clone()).collect();
+    let mut emitted = Index::default();
+    for t in &persistent {
+        emitted.push(Key::new(t));
+    }
 
+    // Pola angka yang berganti di kotak yang sama (jam, penghitung).
+    let mut counters: Vec<(String, [u32; 4], usize)> = Vec::new();
     let mut per_segment: Vec<Vec<ScreenText>> = vec![Vec::new(); n_segments];
-    let mut emitted: Vec<String> = Vec::new();
     for f in &order {
         for l in &f.lines {
-            if persistent
-                .iter()
-                .chain(&emitted)
-                .any(|e| similar(e, &l.text))
-            {
+            let k = Key::new(&l.text);
+            if emitted.find(&k).is_some() {
                 continue;
             }
-            emitted.push(l.text.clone());
+            // Hanya baris yang sebagian besar angka (jam, skor, penghitung).
+            let alnum = k.chars.iter().filter(|c| c.is_alphanumeric()).count();
+            if !k.digits.is_empty() && k.digits.len() * 2 >= alnum {
+                match counters
+                    .iter_mut()
+                    .find(|(m, b, _)| *m == k.masked && iou(*b, l.bbox) >= 0.5)
+                {
+                    Some(c) if c.2 >= COUNTER_MAX => continue,
+                    Some(c) => {
+                        c.1 = l.bbox;
+                        c.2 += 1;
+                    }
+                    None => counters.push((k.masked.clone(), l.bbox, 1)),
+                }
+            }
+            emitted.push(k);
             if let Some(seg) = per_segment.get_mut(f.segment) {
                 seg.push(ScreenText {
                     t_s: f.t_s,
@@ -306,6 +389,74 @@ mod tests {
         let d = dedupe(&frames, 2);
         assert!(d.persistent.is_empty());
         assert_eq!(texts(&d.per_segment[0]), vec![(1.0, "Judul")]);
+    }
+
+    #[test]
+    fn dedupe_is_fast_for_long_screen_recordings() {
+        // 500 frame x 30 baris; halaman kode berganti tiap 10 frame (1.500 baris unik).
+        let frames: Vec<FrameText> = (0..500)
+            .map(|f| {
+                let page = f / 10;
+                FrameText {
+                    t_s: f as f64,
+                    segment: f / 50,
+                    lines: (0..30)
+                        .map(|k| {
+                            line(&format!(
+                                "fungsi_{page:03}_{k:03}(argumen) mengembalikan nilai"
+                            ))
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        let t0 = std::time::Instant::now();
+        let d = dedupe(&frames, 10);
+        let took = t0.elapsed();
+        let n: usize = d.per_segment.iter().map(Vec::len).sum();
+        assert_eq!(n, 1500);
+        assert!(took.as_secs_f64() < 5.0, "{took:?}");
+    }
+
+    #[test]
+    fn burned_in_clock_is_not_repeated_every_frame() {
+        let frames: Vec<FrameText> = (0..20)
+            .map(|i| FrameText {
+                t_s: i as f64,
+                segment: 0,
+                lines: vec![
+                    OcrLine {
+                        text: format!("00:00:{i:02}"),
+                        bbox: [10, 10, 90, 30],
+                    },
+                    line("Judul acara"),
+                ],
+            })
+            .collect();
+        let d = dedupe(&frames, 1);
+        let clock = d.per_segment[0]
+            .iter()
+            .filter(|t| t.text.starts_with("00:00"))
+            .count();
+        assert!(clock <= COUNTER_MAX, "{clock}");
+        // Angka yang berganti di tempat lain (bukan jam) tetap dicatat.
+        assert!(d.per_segment[0].iter().any(|t| t.text == "Judul acara"));
+    }
+
+    #[test]
+    fn numbered_steps_are_not_counters() {
+        // "Langkah 1".."Langkah 8" di tempat yang sama adalah isi, bukan jam.
+        let frames: Vec<FrameText> = (1..=8)
+            .map(|i| {
+                ft(
+                    i as f64,
+                    0,
+                    &[&format!("Langkah {i}: buka menu pengaturan")],
+                )
+            })
+            .collect();
+        let d = dedupe(&frames, 1);
+        assert_eq!(d.per_segment[0].len(), 8);
     }
 
     #[test]
