@@ -1,0 +1,152 @@
+{
+ "bbb": [
+  {
+   "id": "bbb-1",
+   "q": "Teks judul apa yang muncul di video?"
+  },
+  {
+   "id": "bbb-2",
+   "q": "Hewan apa yang bertengger di dahan pohon?"
+  },
+  {
+   "id": "bbb-3",
+   "q": "Siapa atau apa yang keluar dari lubang di bukit?"
+  },
+  {
+   "id": "bbb-4",
+   "q": "Di shot pembuka (langit dan padang rumput), apakah kamera diam atau bergerak?"
+  }
+ ],
+ "chrome": [
+  {
+   "id": "chrome-1",
+   "q": "Kalimat apa yang tertulis di layar putih menjelang akhir?"
+  },
+  {
+   "id": "chrome-2",
+   "q": "Benda apa yang dipakai anak laki-laki itu?"
+  },
+  {
+   "id": "chrome-3",
+   "q": "Di akhir video, anak itu berbaring di mana?"
+  }
+ ],
+ "classroom": [
+  {
+   "id": "classroom-1",
+   "q": "Apakah kamera bergerak?"
+  },
+  {
+   "id": "classroom-2",
+   "q": "Apa yang dilakukan pria di dekat jendela (kanan) sepanjang video?"
+  },
+  {
+   "id": "classroom-3",
+   "q": "Ruangan apa ini?"
+  }
+ ],
+ "headpose": [
+  {
+   "id": "headpose-1",
+   "q": "Berapa orang yang terlihat?"
+  },
+  {
+   "id": "headpose-2",
+   "q": "Apa yang mereka lakukan?"
+  },
+  {
+   "id": "headpose-3",
+   "q": "Apakah kamera bergerak?"
+  }
+ ],
+ "store-aisle": [
+  {
+   "id": "store-1",
+   "q": "Tempat apa ini?"
+  },
+  {
+   "id": "store-2",
+   "q": "Apakah kamera bergerak atau diam?"
+  },
+  {
+   "id": "store-3",
+   "q": "Ke mana orang-orang bergerak di lorong?"
+  }
+ ],
+ "screencast": [
+  {
+   "id": "screen-1",
+   "q": "Versi cargo berapa yang ditampilkan?"
+  },
+  {
+   "id": "screen-2",
+   "q": "File apa yang dibuka dengan cat, dan apa judulnya?"
+  },
+  {
+   "id": "screen-3",
+   "q": "Apakah isi layar bergulir?"
+  },
+  {
+   "id": "screen-4",
+   "q": "Sebutkan satu file .rs yang terdaftar di folder crates/vbridge-core/src."
+  }
+ ],
+ "talk-2spk": [
+  {
+   "id": "talk2-1",
+   "q": "Berapa pembicara berbeda yang terdengar?"
+  }
+ ],
+ "driver": [
+  {
+   "id": "driver-1",
+   "q": "Apa yang dilakukan orang di video?"
+  },
+  {
+   "id": "driver-2",
+   "q": "Sekitar detik 30 sampai 41, apa yang dilakukan pengemudi?"
+  },
+  {
+   "id": "driver-3",
+   "q": "Apakah kamera dipegang tangan atau terpasang diam di mobil?"
+  }
+ ],
+ "face-walking": [
+  {
+   "id": "walk-1",
+   "q": "Apakah kamera bergerak?"
+  },
+  {
+   "id": "walk-2",
+   "q": "Apa yang dilakukan pria berkaus biru?"
+  },
+  {
+   "id": "walk-3",
+   "q": "Setelah pria itu pergi, siapa yang datang berikutnya?"
+  }
+ ],
+ "person-bicycle-car": [
+  {
+   "id": "pbc-1",
+   "q": "Apa saja yang melintas di area parkir, berurutan?"
+  },
+  {
+   "id": "pbc-2",
+   "q": "Apakah kamera bergerak?"
+  },
+  {
+   "id": "pbc-3",
+   "q": "Mobil putih bergerak ke arah mana?"
+  }
+ ],
+ "talk-jfk": [
+  {
+   "id": "jfk-1",
+   "q": "Apa yang diucapkan?"
+  },
+  {
+   "id": "jfk-2",
+   "q": "Berapa orang yang terlihat?"
+  }
+ ]
+}

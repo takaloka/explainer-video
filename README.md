@@ -1,4 +1,4 @@
-# vbridge: bridge video ke token (Fase 3)
+# vbridge: bridge video ke token (Fase 3, dikalibrasi dengan video asli)
 
 `vbridge` mengubah satu file video menjadi bahan yang bisa dibaca model AI:
 
@@ -108,9 +108,9 @@ Cara kerja anggaran:
 
 1. 10% anggaran disisihkan; sisanya untuk isi permintaan (teks dan gambar). Anggaran ini hanya untuk masukan: jawaban model diatur `--max-tokens` dan tidak ikut dihitung, jadi bila anggaran dipakai sebagai batas konteks, kurangi dulu dengan `--max-tokens`.
 2. Teks Fase 1 masuk dulu; transkrip dibersihkan dari kata pengisi (eh, em, ehm, emm, hmm, uh, um, umm, eee) dan kata yang terulang langsung. Bila teks ini saja tidak muat, `pack` gagal dan menyebut anggaran minimal.
-3. Lalu teks Fase 3, setelah menyisakan tempat untuk satu frame berprioritas tertinggi: pembicara dan teks yang selalu tampil di pembuka, catatan Kamera/Gerak objek/Pembicara per segmen, lalu baris teks layar yang dipilih tersebar merata dalam waktu. Yang tidak muat dibuang dan dihitung di keluaran (`N catatan atau baris teks layar dibuang`).
+3. Lalu teks Fase 3, setelah menyisakan tempat untuk satu frame berprioritas tertinggi: pembicara dan teks yang selalu tampil di pembuka, catatan Kamera/Gerak objek/Pembicara per segmen, lalu baris teks layar: frame tersebar merata dalam waktu, dari tiap frame 3 baris teratas dulu (perintah terminal dan keluarannya tetap bersama), lalu 3 berikutnya. Yang tidak muat dibuang dan dihitung di keluaran (`N catatan atau baris teks layar dibuang`).
 4. Frame masuk menurut prioritas alasannya: `awal_shot` > `perubahan_visual` > `puncak_gerak`, `tengah_shot`, `akhir_shot`, `tengah_segmen`, `akhir_video` > `interval_*`; di dalam satu prioritas, frame dipilih tersebar merata dalam waktu.
-5. Bila tidak semua muat, frame berprioritas terendah diturunkan satu tingkat resolusi (1280, 1024, 768, 512) lebih dulu, baru frame dibuang. Segmen `screen_recording` tidak pernah dikecilkan karena teksnya kecil.
+5. Bila tidak semua muat, frame berprioritas terendah diturunkan satu tingkat resolusi (1280, 1024, 768, 512) lebih dulu, baru frame dibuang. Frame `screen_recording` langsung turun ke 768 px dan tidak lebih kecil (teksnya juga masuk sebagai baris OCR; pembaca buta masih membaca teks terminal 768 px).
 
 `vbridge` tidak mengirim apa pun ke internet. Untuk mengirim payload, pakai kredensial Anthropic Anda sendiri, misalnya:
 
@@ -127,15 +127,15 @@ curl https://api.anthropic.com/v1/messages \
 | Profil | Aturan (berurutan) | Frame yang diambil | Sisi panjang |
 |---|---|---|---|
 | `music` | Rasio bicara < 0,1 dan audio ≥ -30 dBFS, bila aturan visual di bawah (layar, motion graphics, aksi) tidak cocok | Seperti cinematic | 768 |
-| `screen_recording` | Gerak < 0,006, kepadatan tepi 0,06 sampai 0,35, tanpa wajah besar | Awal shot, setiap kali gambar berubah, minimal tiap 5 detik | 1280 |
+| `screen_recording` | Median porsi piksel proxy yang persis sama dengan frame sebelumnya ≥ 0,9, gerak < 0,03, kepadatan tepi 0,06 sampai 0,35, tanpa wajah besar | Awal shot, setiap kali gambar berubah, minimal tiap 5 detik | 1280 |
 | `talking_head` | Rasio bicara > 0,6, gerak < 0,03, dan tepat satu wajah seluas ≥ 0,015 frame (atau, tanpa detektor wajah, shot > 8 detik) | Awal shot lalu tiap 10 detik | 512 |
-| `motion_graphics` | Kepadatan tepi 0,06 sampai 0,35 dan ≥ 50% frame proxy berubah | Awal shot dan tiap perubahan, paling rapat 3 per detik | 1024 |
+| `motion_graphics` | Kepadatan tepi 0,06 sampai 0,35, ≥ 50% frame proxy berubah, dan median porsi piksel rata (sama dengan tetangga kanan dan bawah) ≥ 0,25 | Awal shot dan tiap perubahan, paling rapat 3 per detik | 1024 |
 | `action` | Gerak ≥ 0,08 | Awal shot, tiap 1 detik, dan puncak gerak | 640 |
-| `cinematic` | Selain itu | Tengah shot bila ≤ 4 detik; selain itu awal, tengah, akhir | 768 |
+| `cinematic` | Selain itu | Tengah shot bila ≤ 4 detik; selain itu awal, tengah, akhir, plus `puncak_objek` (saat objek bergerak tampak terbesar) per jendela 15 detik | 768 |
 
 Setelah dipilih, frame yang dHash-nya hampir sama (beda ≤ 4 bit) dengan frame berprioritas sama atau lebih tinggi dibuang, jadi talking head yang diam hanya menyisakan satu frame. Segmen yang tidak kebagian frame mendapat frame di tengahnya (`tengah_segmen`). Frame diambil paralel (paling banyak 4 proses ffmpeg).
 
-Ambang di atas adalah titik awal dari dokumen arsitektur dan kalibrasi dengan video uji sintetis; perlu dikalibrasi ulang dengan 20 sampai 30 video asli per jenis. Dua penyesuaian dari dokumen: luas wajah minimal 0,015 (wajah bingkai kepala dan bahu sekitar 0,02 sampai 0,07, wajah webcam kecil di pojok rekaman layar sekitar 0,005), dan shot dengan wajah besar tidak pernah dianggap rekaman layar, karena kepadatan tepi juga tinggi pada foto yang detail.
+Ambang di atas berasal dari dokumen arsitektur, video uji sintetis, dan kalibrasi dengan 13 video asli (lihat "Kalibrasi dengan video asli"); 20 sampai 30 video asli per jenis masih lebih baik. Dua penyesuaian dari dokumen: luas wajah minimal 0,015 (wajah bingkai kepala dan bahu sekitar 0,02 sampai 0,07, wajah webcam kecil di pojok rekaman layar sekitar 0,005), dan shot dengan wajah besar tidak pernah dianggap rekaman layar, karena kepadatan tepi juga tinggi pada foto yang detail.
 
 `text_density` adalah perkiraan dari kepadatan tepi tajam untuk aturan profil; teks yang benar-benar terbaca ada di `on_screen_text` (OCR).
 
@@ -212,6 +212,7 @@ Aturan:
 - `rotation` mengikuti konvensi display matrix ffprobe: derajat berlawanan arah jarum jam (0, 90, 180, 270).
 - Bila audio lebih panjang dari video (misalnya podcast dengan gambar singkat), timeline tetap mencakup seluruh durasi; segmen setelah video berakhir memakai frame terakhir video dengan `reason` `akhir_video`.
 - Bidang yang kosong dihapus, bukan diisi `null`.
+- Potongan adegan: skor `scdet` ≥ `--scene-threshold` (bawaan 10), atau skor ≥ 5 yang setidaknya 3 kali skor tertinggi frame lain dalam 1 detik (potongan antar klip yang komposisinya mirip; gulir layar dan gerak cepat yang skornya tinggi berturut-turut tidak terhitung). Dissolve dan transisi bertahap belum terdeteksi.
 - Transkrip masuk ke segmen yang memuat titik tengah potongan ucapannya.
 - Audio yang hening total (puncak di bawah -60 dBFS) tidak dikirim ke Whisper, supaya Whisper tidak mengarang teks.
 - Mode adaptive dengan `--vad-model`: bila Silero tidak menemukan ucapan, Whisper juga dilewati. VAD energi saja tidak pernah membatalkan Whisper, karena bisa keliru pada ucapan di atas musik yang keras.
@@ -219,10 +220,10 @@ Aturan:
 ## Tes
 
 ```bash
-cargo test --workspace                                                # 284 tes (203 dari Fase 1 dan 2)
-cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 294 tes
-cargo test --workspace --features vbridge-core/ocr,vbridge-cli/ocr    # 288 tes
-cargo test --workspace --features vbridge-core/whisper,vbridge-cli/whisper,vbridge-core/onnx,vbridge-cli/onnx,vbridge-core/ocr,vbridge-cli/ocr  # 301 tes
+cargo test --workspace                                                # 303 tes (203 dari Fase 1 dan 2, 19 dari kalibrasi)
+cargo test --workspace --features vbridge-core/onnx,vbridge-cli/onnx  # 313 tes (tes model asli jalan bila variabel di bawah diisi)
+cargo test --workspace --features vbridge-core/ocr,vbridge-cli/ocr    # 307 tes
+cargo test --workspace --features vbridge-core/whisper,vbridge-cli/whisper,vbridge-core/onnx,vbridge-cli/onnx,vbridge-core/ocr,vbridge-cli/ocr  # 320 tes
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
 ```
@@ -274,14 +275,56 @@ Hasil pada video asli:
 
 Gerbang 3 (pertanyaan soal gerak dan teks layar terjawab benar oleh model) belum diuji, karena butuh mengirim payload ke API dengan kredensial pengguna. Gerbang 1 dan 2 juga masih menunggu Whisper asli dan uji jawaban model.
 
+## Kalibrasi dengan video asli
+
+Set uji: 13 video, 7 untuk kalibrasi (Big Buck Bunny 60 s, iklan stop-motion Chrome, kamera kelas, dua wajah, lorong toko, rekaman terminal asli, gabungan dua wajah dengan rekaman rapat dua pembicara) dan 6 holdout yang hanya diukur (kamera mobil, lorong kantor, kamera parkir, gabungan satu wajah dengan pidato, dua video pengguna). Sumber, lisensi dan sha256 ada di `eval/manifest.json`; videonya tidak masuk repositori. Kunci jawaban dibuat dari frame rapat tanpa melihat keluaran vbridge (`eval/truth.json`: potongan, label kamera, teks layar, 40 pertanyaan).
+
+```bash
+python3 eval/run.py --bin target/release/vbridge --models models/ --out /tmp/eval --ort /path/ke/libonnxruntime.so
+python3 eval/score.py /tmp/eval --split calib   # atau holdout, all
+cargo run --release --example motion_dump -p vbridge-core -- video.mp4 > gerak.csv
+```
+
+Hasil sebelum dan sesudah kalibrasi (Silero, UltraFace, OCR, CAM++, tanpa Whisper):
+
+| Ukuran | Kalibrasi sebelum | Kalibrasi sesudah | Holdout sebelum | Holdout sesudah |
+|---|---|---|---|---|
+| Potongan: presisi, recall | 1,00, 0,73 | 1,00, 0,73 | 1,00, 0,55 | 1,00, 0,82 |
+| Profil dominan benar | 5/7 | 7/7 | 6/6 | 6/6 |
+| Kamera (benar, salah, tidak ada) | 8, 2, 2 | 10, 2, 0 | 8, 2, 4 | 9, 1, 4 |
+| Teks kunci terbaca OCR | 5/9 | 8/9 | 1/3 | 1/3 |
+| Token per menit Fase 3 dibanding Fase 1, terburuk | 1,30 | 0,99 | 1,00 | 1,00 |
+
+Yang diubah, semuanya lewat tes yang gagal dulu:
+
+1. **Potongan bersekor rendah yang terisolasi** (`shots.rs`): potongan kamera mobil (skor 5,8 sampai 8,8) kini terdeteksi; gulir terminal (5,7 berturut-turut) tidak.
+2. **Rekaman layar dari piksel yang persis diam** (`visual.rs`, `profile.rs`): terminal yang menggulir (gerak 0,013) dulu terbaca `cinematic`, kamera kelas yang diam (gerak 0,005) terbaca `screen_recording` dan payloadnya 1,3 kali Fase 1. Layar asli 0,996 piksel persis sama; kamera diam asli 0,53 sampai 0,78.
+3. **Motion graphics butuh bidang rata**: kamera mobil (holdout) terbaca `motion_graphics` setelah perubahan 1 karena detail di jendela berubah. Grafis asli 0,34 ke atas piksel rata, rekaman kamera 0,06 sampai 0,12. Perubahan ini dipicu video holdout, jadi hasil profil holdout untuk aturan ini tidak lagi sepenuhnya independen.
+4. **Kamera diam bila ≥ 10% blok bertekstur tidak berubah** (`motion.rs`): kamera yang bergerak memberi 0 sampai 0,01, kamera diam dengan orang atau mobil besar 0,1 sampai 0,7. Orang yang mendekat kini objek, bukan `zoom in`.
+5. **Saringan bentuk kata OCR** (`ocr.rs`).
+6. **Frame `puncak_objek`** (`sampler.rs`): pada kamera diam, frame awal, tengah dan akhir sering kosong; mobil atau orang hanya lewat sebentar.
+7. **Rekaman layar boleh 768 px, baris teks layar per potongan 3 baris** (`pack.rs`).
+
+Diarisasi tidak diubah: CAM++ memberi 2 pembicara pada rekaman rapat asli dan 1 pada pidato, keduanya benar.
+
+### Gerbang
+
+Pembaca buta: sub-agen Claude terpisah yang hanya melihat isi payload (teks dan gambar, tanpa kunci jawaban dan tanpa video) menjawab 40 pertanyaan; satu sub-agen untuk payload Fase 1, satu lagi untuk Fase 3. Ini pengganti pengecekan lewat API, bukan pengiriman ke API. Jawaban di `eval/pembaca-buta/`, dinilai dengan `eval/grade.py` lalu dicek manual (satu jawaban per sisi yang lolos kata kunci tetapi urutannya salah dihitung salah).
+
+| Gerbang | Hasil |
+|---|---|
+| 1. Transkrip dan shot benar | Shot: presisi 1,00 (tidak ada potongan palsu), recall 0,77 (20 dari 26 potongan; yang lolos: 4 dissolve atau whip di Big Buck Bunny dan iklan Chrome, 1 whip di video-uji-1, 1 potongan antar klip kamera mobil yang komposisinya identik). Transkrip **belum diuji**: model Whisper ggml tidak bisa diunduh di lingkungan pengembangan. Belum lolos. |
+| 2. Token per menit turun, jawaban tetap benar | Token per menit Fase 3 rata-rata 0,86 kali Fase 1, tidak pernah di atasnya. Jawaban benar Fase 1 31/39, Fase 3 32/39 (soal transkrip tidak dihitung). Fase 3 menang di gerak kamera, jumlah pembicara dan objek yang lewat sebentar; kalah di 3 soal isi yang frame tengah Fase 1 kebetulan menangkapnya. Lolos secara keseluruhan. |
+| 3. Pertanyaan gerak dan teks layar | Fase 3 16/20 (gerak 11/12, teks 5/8), Fase 1 15/20 (gerak 9/12, teks 6/8). Teks yang gagal: judul bergaya Big Buck Bunny, nama file README dan daftar file terminal yang terpangkas anggaran. Lolos sebagian. |
+
 ## Yang belum
 
 - **Transkripsi asli belum diuji ujung ke ujung.** File model Whisper ggml tidak bisa diunduh di lingkungan pengembangan; di tes, transkripsi memakai transcriber palsu. Coba sekali dengan model asli sebelum dipakai serius.
-- **Ambang profil belum dikalibrasi dengan video asli**, hanya dengan video uji sintetis dan satu foto wajah. VAD energi bisa menganggap musik yang berdenyut kuat sebagai ucapan; pakai Silero untuk rasio bicara yang lebih andal.
+- **Ambang dikalibrasi dengan 13 video asli saja**, 1 sampai 3 per jenis; belum ada ucapan bahasa Indonesia berlisensi bebas, talking head asli dengan suara sinkron, atau rekaman layar aplikasi grafis. VAD energi bisa menganggap musik yang berdenyut kuat sebagai ucapan; pakai Silero untuk rasio bicara yang lebih andal.
 - Tanpa `--face-model`, foto diam dengan narasi bisa terbaca `screen_recording` (gerak nol dan tepi padat); video talking head asli biasanya bergerak sedikit sehingga tidak kena aturan ini.
 - Cache, GPU, adapter Gemini dan video panjang dua tahap masuk Fase 4.
-- **Gerak kamera dari proxy 4 fps:** cukup untuk geser, zoom dan tilt yang wajar, tetapi kamera genggam yang cepat atau geser lebih dari sekitar 0,65 lebar frame per detik sering tidak terukur (kalimat `camera` tidak ada). Gerak objek hanya posisi dan arah, tanpa nama objek. Deteksi klik di rekaman layar belum ada. Proxy yang lebih rapat untuk profil `action` adalah kandidat Fase 4.
-- **OCR:** ocrs masih pratinjau awal dan hanya huruf Latin (aksara Jawa atau Arab butuh Tesseract). Teks bergaya tebal, miring atau bergerak cepat sering salah baca; ocrs tidak memberi skor keyakinan, jadi sampah hanya disaring dari panjang dan porsi huruf. Satu frame yang gagal dibaca menghentikan seluruh analisis. Frame dengan sedikit blok bertekstur bisa memberi `valid` tinggi dari sedikit blok.
+- **Gerak kamera dari proxy 4 fps:** cukup untuk geser, zoom dan tilt yang wajar, tetapi kamera genggam yang cepat atau geser lebih dari sekitar 0,65 lebar frame per detik sering tidak terukur (kalimat `camera` tidak ada). Gerak objek hanya posisi dan arah, tanpa nama objek. Kamera diam dengan objek besar di depan latar polos (dinding, aspal) kadang masih terbaca zoom atau geser singkat, karena latar polos memberi terlalu sedikit blok bertekstur yang diam. Logo atau teks diam yang menutupi 10% blok bertekstur di atas kamera yang bergerak membuat pasang itu terbaca diam. Deteksi klik di rekaman layar belum ada. Proxy yang lebih rapat untuk profil `action` adalah kandidat Fase 4.
+- **OCR:** ocrs masih pratinjau awal dan hanya huruf Latin (aksara Jawa atau Arab butuh Tesseract). Teks bergaya tebal, miring atau bergerak cepat sering salah baca; ocrs tidak memberi skor keyakinan, jadi sampah disaring dari panjang, porsi huruf dan bentuk kata (huruf besar kecil berselang-seling, huruf berulang 4 kali, kata tanpa vokal); potongan huruf besar pendek dari tekstur (`TZEA`, `MHAU`) masih lolos. Satu frame yang gagal dibaca menghentikan seluruh analisis. Frame dengan sedikit blok bertekstur bisa memberi `valid` tinggi dari sedikit blok.
 - **Pembeda pembicara eksperimental:** ambang MFCC (0,33) dan CAM++ (0,6) hanya dikalibrasi dengan suara sintetis `flite`; suara asli, musik bervokal dan ruangan bergema belum diuji. Ucapan di bawah 0,5 s tidak berlabel. Pengelompokan O(n³) terhadap jumlah jendela: sekitar 12 s untuk satu jam ucapan, perlu dipercepat untuk video berjam-jam.
 - Frame untuk deteksi wajah diregangkan ke 320x240 (bukan letterbox); luas relatif tidak berubah, tetapi model dilatih dengan gambar yang tidak diregangkan.
 - Pengambilan frame mode adaptive baru berjalan setelah jalur audio selesai (profil butuh rasio bicara).
@@ -319,5 +362,7 @@ crates/vbridge-core/src/
   pipeline.rs   alur analyze dari ujung ke ujung, mode fixed
   adaptive.rs   alur mode adaptive
 crates/vbridge-cli/src/main.rs   perintah analyze dan pack
-docs/superpowers/plans/          rencana kerja Fase 1, 2 dan 3
+crates/vbridge-core/examples/motion_dump.rs  statistik proxy per frame (CSV) untuk kalibrasi
+eval/                            set uji video asli: manifes, kunci jawaban, run.py, score.py, grade.py, jawaban pembaca buta
+docs/superpowers/plans/          rencana kerja Fase 1, 2, 3 dan kalibrasi
 ```
