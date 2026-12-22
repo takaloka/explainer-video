@@ -16,6 +16,7 @@ pub mod silero;
 pub mod timeline;
 pub mod transcribe;
 pub mod vad;
+pub mod visual;
 #[cfg(feature = "whisper")]
 pub mod whisper;
 
