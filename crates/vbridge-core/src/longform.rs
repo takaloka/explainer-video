@@ -157,11 +157,12 @@ fn text_ranges(text: &str) -> Vec<(f64, f64)> {
     static SECS: OnceLock<regex::Regex> = OnceLock::new();
     let sep = r"\s*(?:-|–|—|sampai|hingga|s/d|to)\s*";
     let clock = CLOCK.get_or_init(|| {
-        let t = r"(\d{1,2}(?::\d{2}){1,2}(?:[.,]\d+)?)";
+        // `\b` di depan: `125:30` tidak boleh terbaca `25:30`.
+        let t = r"\b(\d{1,3}(?::\d{2}){1,2}(?:[.,]\d+)?)";
         regex::Regex::new(&format!("{t}{sep}{t}")).expect("regex jam")
     });
     let secs = SECS.get_or_init(|| {
-        let n = r"(\d+(?:[.,]\d+)?)";
+        let n = r"\b(\d+(?:[.,]\d+)?)";
         regex::Regex::new(&format!(r"{n}\s*s?{sep}{n}\s*s\b")).expect("regex detik")
     });
     let mut out = Vec::new();
@@ -284,6 +285,14 @@ mod tests {
         );
         assert!(parse_range_list("abc", 60.0).is_err());
         assert!(parse_range_list("", 60.0).is_err());
+    }
+
+    #[test]
+    fn minutes_past_99_are_not_cut() {
+        assert_eq!(
+            parse_ranges("lihat 125:30-127:00", 9000.0).unwrap(),
+            vec![(7530.0, 7620.0)]
+        );
     }
 
     #[test]

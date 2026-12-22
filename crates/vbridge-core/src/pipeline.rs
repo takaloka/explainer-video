@@ -92,6 +92,9 @@ pub struct Analysis {
     pub transcript: TranscriptStatus,
     /// Catatan untuk pengguna, misalnya GPU yang diminta tetapi tidak bisa dipakai.
     pub notes: Vec<String>,
+    /// Decode yang dipakai setelah cek perangkat (CPU bila hwaccel yang
+    /// diminta tidak bisa dipakai).
+    pub decode: crate::gpu::Hwaccel,
 }
 
 /// Mesin opsional yang dipakai analisis.
@@ -282,6 +285,7 @@ fn analyze_fixed(
         timeline,
         transcript: status,
         notes,
+        decode: opts.hwaccel,
     })
 }
 
@@ -384,7 +388,9 @@ pub(crate) fn cached_cuts(
         "hwaccel": opts.hwaccel.to_string(),
     });
     cached(cache, sha, "scdet", versions::SCDET, Some(params), || {
-        crate::shots::detect_cuts_with(input, info.video_stream, opts.scene_threshold, opts.hwaccel)
+        crate::gpu::with_cpu_fallback(opts.hwaccel, |hw| {
+            crate::shots::detect_cuts_with(input, info.video_stream, opts.scene_threshold, hw)
+        })
     })
 }
 

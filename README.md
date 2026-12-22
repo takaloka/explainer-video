@@ -1,10 +1,12 @@
-# vbridge: bridge video ke token (Fase 3, dikalibrasi dengan video asli)
+# vbridge: bridge video ke token (Fase 4: GPU, cache, Gemini, video panjang, server)
 
 `vbridge` mengubah satu file video menjadi bahan yang bisa dibaca model AI:
 
 - `timeline.json`: info media dan daftar segmen berurutan waktu. Tiap segmen membawa rentang waktu, nomor shot, frame kunci dan transkrip yang jatuh di rentangnya.
 - `frames/`: satu frame JPEG per segmen.
-- `payload.json` (perintah `pack`): badan permintaan Claude Messages API yang siap dikirim, berisi teks dan gambar berselang-seling sesuai urutan waktu.
+- `payload.json` (perintah `pack`): badan permintaan Claude Messages API atau Gemini `generateContent` yang siap dikirim, berisi teks dan gambar berselang-seling sesuai urutan waktu.
+
+Fase 4 menambah cache per modul, GPU bila ada, adapter Gemini, video panjang dua tahap, perintah `send` dan `ask`, server HTTP (`vbridge serve`), pustaka `vbridge-core` yang siap dikemas sebagai crate, dan build Windows; lihat bagian "Fase 4" di bawah.
 
 Ini Fase 3 dari dokumen arsitektur "Arsitektur bridge video ke token berbasis Rust". Fase 1 (probe, audio 16 kHz, Whisper bercap waktu, deteksi shot dengan `scdet`, satu frame per segmen, `timeline.json`, payload untuk Claude) tetap ada sebagai `--sampler fixed`. Fase 2 menambah mode `adaptive` (bawaan CLI):
 
@@ -222,6 +224,108 @@ Aturan:
 - Audio yang hening total (puncak di bawah -60 dBFS) tidak dikirim ke Whisper, supaya Whisper tidak mengarang teks.
 - Mode adaptive dengan `--vad-model`: bila Silero tidak menemukan ucapan, Whisper juga dilewati. VAD energi saja tidak pernah membatalkan Whisper, karena bisa keliru pada ucapan di atas musik yang keras.
 
+## Fase 4
+
+Semua tambahan Fase 4 di belakang opsi: tanpa opsi baru, `timeline.json` sama persis dengan Fase 3 (dicek byte per byte pada 14 video uji, mode adaptive dan fixed, dengan Whisper, Silero, wajah dan pembeda pembicara).
+
+### Cache per modul
+
+`analyze` menyimpan hasil modul yang mahal di folder cache sistem (`~/.cache/vbridge` atau `$XDG_CACHE_HOME/vbridge` di Linux, `~/Library/Caches/vbridge` di macOS, `%LOCALAPPDATA%\vbridge\cache` di Windows). Kunci tiap hasil adalah sha256 file video, versi modul dan parameternya, termasuk sha256 file model, bahasa Whisper dan hwaccel. Yang di-cache: transkrip Whisper, rentang VAD, giliran pembicara, potongan `scdet`, statistik proxy (gerak, dHash, tepi, dissolve), wajah per shot, dan hasil OCR per isi gambar. Jadi mengubah `--scene-threshold`, `--max-segment` atau ambang sampler tidak mengulang transkripsi.
+
+```bash
+vbridge analyze video.mp4 -o hasil/                       # cache bawaan
+vbridge analyze video.mp4 -o hasil/ --cache-dir cache/    # folder lain
+vbridge analyze video.mp4 -o hasil/ --no-cache            # tanpa cache
+```
+
+Keluaran mencetak `Cache: N hasil dipakai ulang, M dihitung`. File cache yang rusak dihitung ulang; cache yang tidak bisa ditulis tidak menggagalkan analisis. Mesin tanpa id cache (misalnya transcriber buatan sendiri lewat pustaka yang tidak mengisi `cache_id`) selalu dihitung ulang. Folder cache boleh dihapus kapan saja. Pada 14 video uji (mode adaptive dengan Whisper base, Silero, wajah dan pembeda pembicara, CPU 4 inti), analisis yang mengisi cache memakan 121 s total dan analisis kedua 26 s; timeline keduanya identik dengan analisis tanpa cache.
+
+### GPU
+
+```bash
+vbridge analyze video.mp4 -o hasil/ --gpu                 # = --hwaccel auto --onnx-device auto
+vbridge analyze video.mp4 -o hasil/ --hwaccel cuda        # none, auto, cuda, videotoolbox, d3d11va, vaapi, qsv
+vbridge analyze video.mp4 -o hasil/ --onnx-device cuda    # cpu, auto, cuda, tensorrt, coreml, directml
+cargo build --release --features whisper-cuda             # Whisper di GPU: whisper-cuda, whisper-metal, whisper-vulkan, whisper-hipblas
+```
+
+- **Decode:** `--hwaccel` dipakai untuk dua decode penuh (proxy dan `scdet`). Hwaccel yang diminta tetapi tidak bisa dipakai di mesin itu dicek dengan decode 1 detik lebih dulu; bila gagal, analisis memakai CPU dan mencetak `Catatan: decode GPU (cuda) tidak bisa dipakai ...`. `auto` membiarkan FFmpeg memilih atau memakai CPU. Bawaannya CPU, supaya hasil sama persis di semua mesin.
+- **ONNX:** execution provider CUDA, TensorRT (cadangan CUDA), CoreML atau DirectML dicoba berurutan dan jatuh ke CPU bila tidak ada di ONNX Runtime yang dimuat. Butuh pustaka ONNX Runtime versi GPU (misalnya paket `onnxruntime-gpu`), dengan CUDA dan cuDNN yang cocok. Baris `Perangkat:` di keluaran menyebut yang benar-benar dipakai.
+- **Whisper:** fitur build `whisper-cuda` (CUDA Toolkit), `whisper-metal` (macOS), `whisper-vulkan` (Vulkan SDK) atau `whisper-hipblas` (ROCm). Build dengan fitur ini memakai GPU kecuali `--whisper-cpu`.
+- `scdet` dan proxy kini men-decode bersamaan (dua proses FFmpeg), hasilnya sama.
+
+Jalur GPU belum pernah dijalankan di GPU sungguhan (lingkungan pengembangan tanpa GPU); yang diuji adalah cadangan CPU: `--hwaccel cuda` tanpa driver memberi timeline yang sama dengan CPU, dan EP CUDA dengan ONNX Runtime CPU memberi rentang Silero yang sama.
+
+### Gemini
+
+```bash
+# Frame + teks, seperti Claude, dalam bentuk generateContent
+vbridge pack hasil/ --target gemini --model <id-model-gemini> -o gemini.json
+
+# Video langsung (unggah dulu lewat Files API Gemini) + teks timeline, tanpa frame
+vbridge pack hasil/ --target gemini --model <id> --video-uri <uri-file> [--video-mime video/mp4] [--low-res] -o gemini.json
+```
+
+Badan Gemini: `contents[0].parts` berisi `text` dan `inline_data` (gambar base64), dan `generationConfig.maxOutputTokens`. Model ada di URL (`/v1beta/models/<model>:generateContent`), bukan di badan. Perkiraan token gambar Gemini: 258 per gambar bila kedua sisinya ≤ 384 px, selain itu 258 per petak 768×768 (perkiraan bridge dari aturan di dokumentasi token Gemini). Karena gambar kecil tetap 258 token, pemangkas tidak mengecilkan frame bila biayanya tidak turun. Video langsung diperkirakan 263 token per detik (66 dengan `--low-res`) ditambah 32 per detik audio. Permintaan inline Gemini dibatasi sekitar 20 MB; untuk video atau payload besar pakai Files API.
+
+### Kirim dan tanya
+
+`vbridge` tetap tidak mengirim apa pun tanpa diminta. Dua perintah ini memakai kunci Anda sendiri dari variabel lingkungan:
+
+```bash
+export ANTHROPIC_API_KEY=...     # atau GEMINI_API_KEY / GOOGLE_API_KEY untuk gemini
+vbridge send hasil/payload.json --out jawaban.json                       # Claude (model dari payload)
+vbridge send gemini.json --target gemini --model <id-model-gemini>
+
+vbridge ask hasil/ --model <id-model> --prompt "Kapan harga disebut?"   # pack + send sekaligus
+```
+
+Jawaban dicetak ke stdout; pemakaian token dan alasan berhenti ke stderr. Galat API (misalnya terlalu banyak gambar) dicetak dengan pesan dari API. `--endpoint` mengganti alamat API (proxy perusahaan atau server uji).
+
+### Video panjang dua tahap
+
+Untuk video di atas sekitar 20 menit:
+
+1. **Tahap 1** (`pack --stage overview`): seluruh video dengan judul per potongan 5 menit (`=== Potongan 3: 600 s sampai 900 s ===`), frame paling besar 512 px, anggaran bawaan 60.000 token. Prompt meminta model menjawab singkat bila bisa, lalu menulis rentang yang perlu dilihat sebagai `{"rentang": [[mulai_s, akhir_s], ...]}` (paling banyak 5).
+2. **Tahap 2** (`pack --stage detail`): hanya segmen yang menyentuh rentang itu (diperlebar 5 s), resolusi penuh, anggaran seperti `pack` biasa. Rentang dari `--ranges 600-660,12:30-14:05` atau `--ranges-from jawaban.json` (badan JSON dari `send --out`, atau teks; bila tidak ada JSON, pasangan waktu seperti `12:30-14:05` atau `750 s sampai 845 s` dibaca dari teks).
+
+`vbridge ask` menjalankan keduanya sendiri bila video lebih dari 20 menit (`--two-stage auto`, atau `always`/`never`). Jawaban tahap 1 yang tidak berisi rentang yang bisa dipakai menjadi galat yang jelas, bukan payload kosong.
+
+### Server HTTP
+
+```bash
+vbridge serve --data-dir data/ [--addr 127.0.0.1:8080] [--token RAHASIA] [--max-upload-mb 2048] \
+  [semua opsi analyze: --whisper-model, --vad-model, --gpu, --cache-dir, ...]
+```
+
+| Metode dan alamat | Isi |
+|---|---|
+| `GET /health` | `{"ok": true, "version": ...}` (tanpa token) |
+| `POST /v1/jobs?name=klip.mp4` | Badan = isi file video. Jawab `202 {"id", "status": "queued"}` |
+| `GET /v1/jobs` | Semua job |
+| `GET /v1/jobs/<id>` | `status`: `queued`, `running`, `done`, `failed` (dengan `error`); `summary` berisi jumlah segmen, frame, durasi, catatan |
+| `GET /v1/jobs/<id>/timeline` | `timeline.json` (409 bila belum selesai) |
+| `GET /v1/jobs/<id>/frames/<nama>` | Frame JPEG; hanya nama buatan bridge |
+| `POST /v1/jobs/<id>/pack` | JSON `{"model", "prompt", "target", "budget", "no_budget", "stage", "ranges", "max_images", "max_tokens"}`; jawab payload siap kirim, header `x-vbridge-images` dan `x-vbridge-tokens` |
+| `DELETE /v1/jobs/<id>` | Hapus job dan filenya (409 bila sedang berjalan) |
+
+Model dimuat sekali saat server mulai. Job dianalisis satu per satu di latar belakang. Dengan `--token` (atau `VBRIDGE_TOKEN`), setiap alamat `/v1/` butuh `Authorization: Bearer <token>`; server yang mendengar di luar `127.0.0.1` tanpa token mencetak peringatan. Job hanya diingat selama server hidup.
+
+### Pustaka (crate `vbridge-core`)
+
+`vbridge-core` siap dikemas (`cargo package -p vbridge-core` lolos, termasuk build ulang dari paketnya), dengan dokumentasi crate berisi contoh, `README.md` crate, dan `examples/analyze.rs`. Belum dipublikasikan ke crates.io. Contoh singkat ada di `cargo doc --open -p vbridge-core`.
+
+### Windows
+
+- Build tanpa Whisper (`--features onnx,ocr`) ditautkan menjadi `vbridge.exe` dari Linux dengan `cargo zigbuild --target x86_64-pc-windows-gnu`; semua tes dan contoh juga terkompilasi untuk Windows. Belum dijalankan di Windows sungguhan.
+- TLS untuk `send`/`ask` memakai rustls dengan ring, bukan aws-lc-rs yang di Windows butuh CMake dan NASM.
+- FFmpeg dan ffprobe harus ada di `PATH` (misalnya `winget install Gyan.FFmpeg` atau `choco install ffmpeg-full`). ONNX Runtime: `onnxruntime.dll` lewat `--onnxruntime` atau `ORT_DYLIB_PATH`. Whisper di Windows butuh CMake dan Visual Studio Build Tools (lihat BUILDING.md whisper-rs).
+- `.github/workflows/ci.yml` menguji Linux, macOS dan Windows (fmt, clippy, tes, build rilis) dan menyimpan binernya. Workflow ini belum pernah jalan karena repositori belum punya remote GitHub. Sebagian video uji butuh filter `flite`, yang tidak ada di semua build FFmpeg.
+
+### Gerbang 4: video 1 jam
+
+GERBANG4
+
 ## Tes
 
 ```bash
@@ -359,7 +463,8 @@ Jawaban pembaca buta putaran 3 di `eval/pembaca-buta/answers_f1_r3.json` dan `an
 - **Transkripsi bahasa Indonesia belum diuji** dengan ucapan asli; bahasa Inggris sudah (pidato dan rekaman rapat). Tes biasa memakai transcriber palsu; tes Whisper asli jalan bila `VBRIDGE_WHISPER_MODEL` diisi.
 - **Ambang dikalibrasi dengan 13 video asli saja**, 1 sampai 3 per jenis; belum ada ucapan bahasa Indonesia berlisensi bebas, talking head asli dengan suara sinkron, atau rekaman layar aplikasi grafis. VAD energi bisa menganggap musik yang berdenyut kuat sebagai ucapan; pakai Silero untuk rasio bicara yang lebih andal.
 - Tanpa `--face-model`, foto diam dengan narasi bisa terbaca `screen_recording` (gerak nol dan tepi padat); video talking head asli biasanya bergerak sedikit sehingga tidak kena aturan ini.
-- Cache, GPU, adapter Gemini dan video panjang dua tahap masuk Fase 4.
+- **Fase 4 belum diuji di perangkat sungguhan:** GPU (CUDA, Metal, Vulkan, DirectML), API Claude dan Gemini asli (hanya server palsu lokal; HTTPS ke API asli belum dicoba), dan Windows atau macOS (hanya kompilasi lintas platform). Rumus token gambar Gemini adalah perkiraan.
+- Server HTTP tidak menyimpan daftar job antar-restart dan menganalisis satu job per waktu.
 - **Gerak kamera dari proxy 4 fps:** cukup untuk geser, zoom dan tilt yang wajar, tetapi kamera genggam yang cepat atau geser lebih dari sekitar 0,65 lebar frame per detik sering tidak terukur: kalimatnya `bergerak cepat (arah tidak terukur)` atau, di segmen di bawah 1 s, tidak ada. Gerak objek hanya posisi dan arah, tanpa nama objek. Kamera diam di depan latar polos kini statis bila sekurangnya 3% blok diam; video dua wajah 0 sampai 30 s masih terbaca zoom out pelan. Logo atau teks diam yang menutupi 10% blok bertekstur di atas kamera yang bergerak membuat pasang itu terbaca diam. Deteksi klik di rekaman layar belum ada. Proxy yang lebih rapat untuk profil `action` adalah kandidat Fase 4.
 - **OCR:** PP-OCRv3 (kamus China dan Latin) membaca judul bergaya dan baris miring, tetapi logo 3D seperti judul Big Buck Bunny masih salah baca, spasi antarkata kadang hilang (`Openanewbrowser.`), dan penggabung judul kadang menggabung dua teks yang kebetulan bertumpuk (dua label kecil). ocrs masih pratinjau awal dan hanya huruf Latin (aksara Jawa atau Arab butuh Tesseract). Teks bergaya tebal, miring atau bergerak cepat sering salah baca; ocrs tidak memberi skor keyakinan, jadi sampah disaring dari panjang, porsi huruf dan bentuk kata (huruf besar kecil berselang-seling, huruf berulang 4 kali, kata tanpa vokal); potongan huruf besar pendek dari tekstur (`TZEA`, `MHAU`) masih lolos. Satu frame yang gagal dibaca menghentikan seluruh analisis. Frame dengan sedikit blok bertekstur bisa memberi `valid` tinggi dari sedikit blok.
 - **Pembeda pembicara eksperimental:** ambang MFCC (0,33) dan CAM++ (0,6) hanya dikalibrasi dengan suara sintetis `flite`; suara asli, musik bervokal dan ruangan bergema belum diuji. Ucapan di bawah 0,5 s tidak berlabel. Pengelompokan O(n³) terhadap jumlah jendela: sekitar 12 s untuk satu jam ucapan, perlu dipercepat untuk video berjam-jam.
@@ -399,9 +504,17 @@ crates/vbridge-core/src/
   pack.rs       M10: payload Claude Messages API, pemangkas anggaran
   pipeline.rs   alur analyze dari ujung ke ujung, mode fixed
   adaptive.rs   alur mode adaptive
-crates/vbridge-cli/src/main.rs   perintah analyze dan pack
+  cache.rs      cache per modul (Fase 4)
+  gpu.rs        hwaccel FFmpeg, perangkat ONNX, backend GPU Whisper (Fase 4)
+  answer.rs     membaca jawaban Claude dan Gemini (Fase 4)
+  longform.rs   video panjang dua tahap: potongan, rentang, pembatasan timeline (Fase 4)
+crates/vbridge-cli/src/main.rs   perintah analyze, pack, send, ask, serve
+crates/vbridge-cli/src/client.rs klien HTTP ke API model (Fase 4)
+crates/vbridge-cli/src/server.rs server HTTP (Fase 4)
+crates/vbridge-core/examples/analyze.rs  contoh pemakaian pustaka
 crates/vbridge-core/examples/motion_dump.rs  statistik proxy per frame (CSV) untuk kalibrasi
 crates/vbridge-core/examples/ocr_image.rs    baca gambar dengan ocrs atau PP-OCR (fitur `ocr` dan `onnx`)
 eval/                            set uji video asli: manifes, kunci jawaban, run.py, score.py, grade.py, jawaban pembaca buta
-docs/superpowers/plans/          rencana kerja Fase 1, 2, 3 dan kalibrasi
+docs/superpowers/plans/          rencana kerja Fase 1, 2, 3, kalibrasi dan Fase 4
+.github/workflows/ci.yml         CI Linux, macOS, Windows (belum pernah jalan)
 ```

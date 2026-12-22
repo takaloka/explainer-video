@@ -558,6 +558,18 @@ fn gpu_flag_reports_devices_and_falls_back_to_cpu() {
         &[],
     );
     assert!(s.contains("Perangkat: decode auto"), "{s}");
+    let out2 = tempfile::tempdir().unwrap();
+    let video = fixture("three_scenes.mp4");
+    let info = vbridge_core::probe::probe(&video).unwrap();
+    if !vbridge_core::gpu::works(&video, info.video_stream, vbridge_core::gpu::Hwaccel::Cuda) {
+        let s = analyze_stdout(
+            "three_scenes.mp4",
+            out2.path(),
+            &["--hwaccel", "cuda", "--no-cache"],
+            &[],
+        );
+        assert!(s.contains("Perangkat: decode CPU"), "{s}");
+    }
     assert!(s.contains("Whisper "), "{s}");
 }
 

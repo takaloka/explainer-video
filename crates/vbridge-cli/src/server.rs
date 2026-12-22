@@ -71,7 +71,16 @@ pub fn serve(cfg: Config, prepared: Prepared) -> Result<()> {
     let worker = Arc::clone(&state);
     std::thread::spawn(move || {
         for id in rx {
-            worker.run_job(&id);
+            // Panic di analisis tidak boleh mematikan antrean: job itu gagal,
+            // job berikutnya tetap jalan.
+            let run =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run_job(&id)));
+            if run.is_err() {
+                worker.set(&id, |j| {
+                    j.status = "failed";
+                    j.error = Some("analisis berhenti tiba-tiba (panic)".into());
+                });
+            }
         }
     });
     for request in server.incoming_requests() {
@@ -79,6 +88,11 @@ pub fn serve(cfg: Config, prepared: Prepared) -> Result<()> {
         std::thread::spawn(move || st.handle(request));
     }
     Ok(())
+}
+
+/// Bandingkan token tanpa berhenti di byte pertama yang beda.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 fn json_response(status: u16, body: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -190,18 +204,18 @@ impl State {
     }
 
     fn run_job(&self, id: &str) {
-        let Some(job) = self
-            .jobs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .cloned()
-        else {
-            return; // dihapus sebelum sempat jalan
+        // Cek dan tandai berjalan di bawah satu kunci, supaya DELETE tidak
+        // bisa menyelinap di antaranya.
+        let name = {
+            let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(j) = jobs.get_mut(id) else {
+                return; // dihapus sebelum sempat jalan
+            };
+            j.status = "running";
+            j.name.clone()
         };
-        self.set(id, |j| j.status = "running");
         let dir = self.job_dir(id);
-        let input = dir.join(format!("input.{}", upload_ext(&job.name)));
+        let input = dir.join(format!("input.{}", upload_ext(&name)));
         let result = analyze_with(
             &input,
             &dir.join("out"),
@@ -241,8 +255,11 @@ impl State {
             return true;
         };
         req.headers().iter().any(|h| {
+            let value = h.value.as_str().trim();
             h.field.equiv("Authorization")
-                && h.value.as_str().strip_prefix("Bearer ").map(str::trim) == Some(token.as_str())
+                && value.len() > 7
+                && value[..7].eq_ignore_ascii_case("bearer ")
+                && constant_time_eq(value[7..].trim().as_bytes(), token.as_bytes())
         })
     }
 
@@ -276,7 +293,10 @@ impl State {
             }
             (Method::Get, ["v1", "jobs", id]) => {
                 let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-                json_response(200, &self.info(id, &jobs[*id]))
+                match jobs.get(*id) {
+                    Some(j) => json_response(200, &self.info(id, j)),
+                    None => error(404, "job tidak ada"),
+                }
             }
             (Method::Delete, ["v1", "jobs", id]) => self.delete(id),
             (Method::Get, ["v1", "jobs", id, "timeline"]) => self.file(
@@ -361,14 +381,21 @@ impl State {
     }
 
     fn delete(&self, id: &str) -> Response<std::io::Cursor<Vec<u8>>> {
-        if self.status(id) == "running" {
-            return error(409, "job sedang berjalan");
+        {
+            let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            match jobs.get(id).map(|j| j.status) {
+                None => return error(404, "job tidak ada"),
+                Some("running") => return error(409, "job sedang berjalan"),
+                Some(_) => {
+                    jobs.remove(id);
+                }
+            }
         }
-        self.jobs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(id);
-        let _ = std::fs::remove_dir_all(self.job_dir(id));
+        if let Err(e) = std::fs::remove_dir_all(self.job_dir(id))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return error(500, format!("job dihapus, tetapi filenya tidak: {e}"));
+        }
         json_response(200, &json!({"id": id, "deleted": true}))
     }
 
@@ -483,6 +510,8 @@ mod tests {
         );
         assert_eq!(query_param("a=1", "name"), None);
         assert_eq!(percent_decode("%zz%41"), "%zzA");
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd") && !constant_time_eq(b"abc", b"ab"));
         assert_eq!(percent_decode("%é%4"), "%é%4");
     }
 }

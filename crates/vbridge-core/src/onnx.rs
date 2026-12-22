@@ -70,7 +70,7 @@ pub fn device_report(device: crate::gpu::OnnxDevice) -> String {
             "ONNX di CPU ({} tidak tersedia di ONNX Runtime ini)",
             device.providers().join(", ")
         ),
-        (_, p) => format!("ONNX di {p}"),
+        (_, p) => format!("ONNX di {p} (CPU bila GPU atau drivernya tidak berfungsi)"),
     }
 }
 

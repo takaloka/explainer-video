@@ -223,6 +223,15 @@ pub fn works(path: &Path, stream: usize, hw: Hwaccel) -> bool {
     crate::cmd::run("ffmpeg", &args).is_ok()
 }
 
+/// Jalankan `f` dengan `hw`; bila decode GPU gagal di tengah video (perintah
+/// FFmpeg gagal), ulang dengan CPU.
+pub fn with_cpu_fallback<T>(hw: Hwaccel, f: impl Fn(Hwaccel) -> Result<T>) -> Result<T> {
+    match f(hw) {
+        Err(Error::CommandFailed { .. }) if hw != Hwaccel::None => f(Hwaccel::None),
+        other => other,
+    }
+}
+
 /// Hwaccel yang dipakai untuk analisis: `hw` bila bisa dipakai, selain itu
 /// CPU dengan catatan di `notes`.
 pub fn usable(path: &Path, stream: usize, hw: Hwaccel, notes: &mut Vec<String>) -> Hwaccel {
@@ -270,6 +279,34 @@ mod tests {
         assert_eq!(OnnxDevice::TensorRt.providers(), ["TensorRT", "CUDA"]);
         assert_eq!(OnnxDevice::Auto.providers()[0], "CUDA");
         assert!("npu".parse::<OnnxDevice>().is_err());
+    }
+
+    #[test]
+    fn failed_gpu_decode_is_retried_on_cpu_only_for_command_failures() {
+        let fail_gpu = |hw: Hwaccel| -> Result<&'static str> {
+            if hw == Hwaccel::None {
+                Ok("cpu")
+            } else {
+                Err(Error::CommandFailed {
+                    cmd: "ffmpeg".into(),
+                    code: Some(1),
+                    stderr: "hwaccel".into(),
+                })
+            }
+        };
+        assert_eq!(with_cpu_fallback(Hwaccel::Cuda, fail_gpu).unwrap(), "cpu");
+        let other = |_: Hwaccel| -> Result<()> { Err(Error::Parse("x".into())) };
+        assert!(matches!(
+            with_cpu_fallback(Hwaccel::Cuda, other),
+            Err(Error::Parse(_))
+        ));
+        let calls = std::cell::Cell::new(0);
+        let cpu_fails = |_: Hwaccel| -> Result<()> {
+            calls.set(calls.get() + 1);
+            fail_gpu(Hwaccel::Cuda).map(|_| ())
+        };
+        assert!(with_cpu_fallback(Hwaccel::None, cpu_fails).is_err());
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]

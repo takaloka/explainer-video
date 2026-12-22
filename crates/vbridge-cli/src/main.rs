@@ -381,6 +381,9 @@ fn prepare(args: &AnalyzeArgs) -> Result<Prepared> {
     })
 }
 
+/// Batas kasar permintaan inline Gemini (byte).
+const GEMINI_INLINE_LIMIT: usize = 20_000_000;
+
 /// Payload yang sudah disusun.
 struct Built {
     body: serde_json::Value,
@@ -726,12 +729,8 @@ fn run(cli: Cli) -> Result<()> {
             let prepared = prepare(&args)?;
             let (opts, engines) = (&prepared.opts, prepared.engines());
             let (transcriber, ocr, cache) = (&prepared.transcriber, &prepared.ocr, &prepared.cache);
-            let (diarize, hwaccel, onnx_device, whisper_cpu) = (
-                opts.diarize,
-                opts.hwaccel,
-                prepared.onnx_device,
-                args.whisper_cpu,
-            );
+            let (diarize, onnx_device, whisper_cpu) =
+                (opts.diarize, prepared.onnx_device, args.whisper_cpu);
             let (vad, faces, speaker) = (&prepared.vad, &prepared.faces, &prepared.speaker);
             let a = analyze_with(&video, &out, opts, &engines)
                 .with_context(|| format!("gagal menganalisis {}", video.display()))?;
@@ -790,7 +789,11 @@ fn run(cli: Cli) -> Result<()> {
             }
             let onnx_used = vad.is_some() || faces.is_some() || speaker.is_some();
             println!(
-                "Perangkat: decode {hwaccel}, {}, Whisper {}",
+                "Perangkat: decode {}, {}, Whisper {}",
+                match a.decode {
+                    vbridge_core::gpu::Hwaccel::None => "CPU".to_string(),
+                    hw => hw.to_string(),
+                },
                 onnx_report(onnx_used, onnx_device),
                 match (&transcriber, vbridge_core::gpu::whisper_gpu_backend()) {
                     (None, _) => "tidak dipakai".to_string(),
@@ -877,6 +880,13 @@ fn run(cli: Cli) -> Result<()> {
             std::fs::write(&out, &bytes)
                 .with_context(|| format!("gagal menulis {}", out.display()))?;
             println!("{}", pack_summary(&built, bytes.len(), &out));
+            if target == vbridge_core::pack::Target::Gemini && bytes.len() > GEMINI_INLINE_LIMIT {
+                eprintln!(
+                    "Peringatan: payload {:.1} MB, di atas batas permintaan inline Gemini (sekitar 20 MB). \
+                     Turunkan --budget atau --max-images, atau pakai --video-uri.",
+                    bytes.len() as f64 / 1_000_000.0
+                );
+            }
             if target == vbridge_core::pack::Target::Gemini {
                 println!(
                     "Kirim ke: {}/v1beta/models/{}:generateContent (vbridge send --target gemini)",
@@ -927,7 +937,11 @@ fn run(cli: Cli) -> Result<()> {
                 let (answer, _) = c.send(&serde_json::to_vec(&first.body)?)?;
                 eprintln!("Jawaban tahap 1: {}", answer.text.trim());
                 let r =
-                    vbridge_core::longform::parse_ranges(&answer.text, timeline.media.duration_s)?;
+                    vbridge_core::longform::parse_ranges(&answer.text, timeline.media.duration_s)
+                        .context(
+                        "tahap 1 tidak memberi rentang; coba lagi, pakai --two-stage never, \
+                         atau susun tahap 2 sendiri dengan vbridge pack --stage detail --ranges",
+                    )?;
                 eprintln!(
                     "Tahap 2: {}",
                     r.iter()

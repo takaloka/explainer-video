@@ -275,6 +275,7 @@ pub(crate) fn run(
         timeline,
         transcript: audio.status,
         notes,
+        decode: opts.hwaccel,
     })
 }
 
@@ -396,7 +397,7 @@ fn visual_path(
             "proxy",
             versions::PROXY,
             Some(proxy_params),
-            || proxy_stats_with(input, info, opts.hwaccel),
+            || crate::gpu::with_cpu_fallback(opts.hwaccel, |hw| proxy_stats_with(input, info, hw)),
         );
         let cuts = cuts
             .join()
