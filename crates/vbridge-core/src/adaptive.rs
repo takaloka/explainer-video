@@ -138,6 +138,13 @@ pub(crate) fn run(
         .iter()
         .filter_map(|f| f.motion.map(|m| MotionSample { t_s: f.t_s, m }))
         .collect();
+    let dissolves: Vec<f64> = visual
+        .stats
+        .iter()
+        .filter(|f| f.dissolve > 0.0)
+        .map(|f| f.t_s)
+        .collect();
+    let samples = crate::camera::without_transitions(samples, &dissolves);
     let motion: Vec<MotionText> = windows
         .iter()
         .map(|win| {

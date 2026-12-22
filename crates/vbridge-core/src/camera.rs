@@ -162,6 +162,22 @@ fn magnitude(l: Label, r: [f32; 4]) -> f32 {
     }
 }
 
+/// Pasang frame sedekat ini ke pusat dissolve tidak dipakai: frame campuran
+/// dua shot terbaca zoom atau geser palsu.
+pub const TRANSITION_MARGIN_S: f64 = 1.0;
+
+/// Buang pasang yang berada dalam [`TRANSITION_MARGIN_S`] dari pusat dissolve.
+pub fn without_transitions(samples: Vec<MotionSample>, centers: &[f64]) -> Vec<MotionSample> {
+    samples
+        .into_iter()
+        .filter(|s| {
+            centers
+                .iter()
+                .all(|c| (s.t_s - c).abs() > TRANSITION_MARGIN_S)
+        })
+        .collect()
+}
+
 /// Kalimat gerak untuk pasang frame yang seluruhnya di dalam `[start_s, end_s]`.
 /// `w`×`h` ukuran proxy; `screen` = profil rekaman layar (gulir, bukan kamera).
 pub fn describe(
@@ -322,6 +338,26 @@ fn describe_objects(known: &[&MotionSample], w: usize, h: usize) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pairs_inside_a_dissolve_are_dropped() {
+        // Campuran dua shot terbaca zoom palsu (Big Buck Bunny asli).
+        let s: Vec<MotionSample> = (0..41)
+            .map(|i| MotionSample {
+                t_s: i as f64 * 0.25,
+                m: GlobalMotion::default(),
+            })
+            .collect();
+        let kept: Vec<f64> = without_transitions(s, &[5.0])
+            .iter()
+            .map(|x| x.t_s)
+            .collect();
+        assert!(
+            kept.iter().all(|t| (t - 5.0).abs() > TRANSITION_MARGIN_S),
+            "{kept:?}"
+        );
+        assert_eq!(kept.len(), 41 - 9);
+    }
     use crate::motion::LocalMotion;
 
     const W: usize = 160;

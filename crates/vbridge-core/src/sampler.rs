@@ -12,6 +12,9 @@ pub const DUPLICATE_BITS: u32 = 4;
 /// (pengawas, lorong) frame awal, tengah dan akhir sering kosong; orang atau
 /// mobil hanya lewat sebentar (set video asli `eval/`).
 pub const OBJECT_WINDOW_S: f64 = 15.0;
+/// Frame `akhir_shot` diambil sekian detik sebelum batas shot, di luar
+/// separuh dissolve (sampai 1 s).
+pub const END_MARGIN_S: f64 = 1.0;
 /// Jarak minimal frame puncak objek ke frame lain.
 pub const OBJECT_MIN_GAP_S: f64 = 1.0;
 
@@ -94,7 +97,7 @@ pub fn plan_picks(
                         reason: "tengah_shot",
                     },
                     Pick {
-                        t_s: end_s - 0.5,
+                        t_s: end_s - END_MARGIN_S,
                         reason: "akhir_shot",
                     },
                 ];
@@ -288,13 +291,15 @@ mod tests {
 
     #[test]
     fn long_cinematic_shot_takes_start_middle_end() {
+        // Akhir 1 s sebelum batas: dissolve sampai 1 s di kedua sisi pusatnya
+        // (iklan Chrome asli: frame 0,5 s sebelum batas sudah setengah campuran).
         let p = plan_picks(0.0, 6.0, Profile::Music, &stats(6.0, &[]), 6.0);
         assert_eq!(
             times(&p),
             vec![
                 (0.5, "awal_shot"),
                 (3.0, "tengah_shot"),
-                (5.5, "akhir_shot")
+                (5.0, "akhir_shot")
             ]
         );
     }
