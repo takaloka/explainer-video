@@ -1,1 +1,18 @@
 /target
+
+# Video dan model tidak ikut repo (unduh sendiri, lihat README)
+*.mp4
+*.mov
+*.MOV
+*.webm
+*.mkv
+*.avi
+*.bin
+*.onnx
+*.gguf
+/models/
+/test-videos/
+
+# Rahasia lokal
+.env
+.env.*
