@@ -1,7 +1,7 @@
 //! M7 deskripsi gerak: ubah gerak global per pasang frame proxy menjadi
 //! kalimat gerak kamera dan gerak objek per segmen.
 
-use crate::motion::GlobalMotion;
+use crate::motion::{GlobalMotion, LocalMotion};
 use crate::visual::PROXY_FPS;
 
 /// Gerak satu pasang frame proxy; `t_s` adalah waktu frame kedua.
@@ -359,11 +359,18 @@ pub fn describe(
     }
 }
 
-fn describe_objects(known: &[&MotionSample], w: usize, h: usize) -> Option<String> {
-    let with: Vec<_> = known.iter().filter_map(|s| s.m.local).collect();
-    if known.is_empty() || (with.len() as f32) < OBJECT_MIN_SHARE * known.len() as f32 {
-        return None;
-    }
+/// Pasang berobjek yang berjarak paling lama sekian detik satu kejadian.
+pub const OBJECT_EVENT_GAP_S: f64 = 1.0;
+/// Kejadian objek yang lebih singkat dari ini tidak disebut.
+pub const OBJECT_EVENT_MIN_S: f64 = 1.0;
+/// Paling banyak sekian kejadian objek per segmen (yang terpanjang).
+pub const OBJECT_EVENT_MAX: usize = 4;
+/// Arah miring (`kiri atas`) bila komponen yang lebih kecil sekurangnya
+/// porsi ini dari yang lebih besar.
+pub const OBJECT_DIAGONAL: f32 = 0.5;
+
+/// Posisi dan arah sekelompok pasang berobjek: `di kanan frame, ke arah kiri atas`.
+fn object_phrase(with: &[LocalMotion], w: usize, h: usize) -> String {
     let mut cxs: Vec<f32> = with.iter().map(|l| l.cx).collect();
     cxs.sort_by(|a, b| a.total_cmp(b));
     let cx = cxs[cxs.len() / 2];
@@ -378,18 +385,71 @@ fn describe_objects(known: &[&MotionSample], w: usize, h: usize) -> Option<Strin
     let fps = PROXY_FPS as f32;
     let vx = with.iter().map(|l| l.vx).sum::<f32>() / n / w as f32 * fps;
     let vy = with.iter().map(|l| l.vy).sum::<f32>() / n / h as f32 * fps;
-    let mut s = format!("ada objek bergerak di {pos} frame");
+    let mut s = format!("di {pos} frame");
     if vx.hypot(vy) >= OBJECT_DIR_MIN {
-        let dir = if vx.abs() >= vy.abs() {
-            if vx > 0.0 { "kanan" } else { "kiri" }
-        } else if vy > 0.0 {
-            "bawah"
+        let hor = if vx > 0.0 { "kanan" } else { "kiri" };
+        let ver = if vy > 0.0 { "bawah" } else { "atas" };
+        let (big, small) = (vx.abs().max(vy.abs()), vx.abs().min(vy.abs()));
+        let dir = if small >= OBJECT_DIAGONAL * big {
+            format!("{hor} {ver}")
+        } else if vx.abs() >= vy.abs() {
+            hor.to_string()
         } else {
-            "atas"
+            ver.to_string()
         };
         s.push_str(&format!(", ke arah {dir}"));
     }
-    Some(s)
+    s
+}
+
+/// Kalimat gerak objek: satu kalimat tanpa waktu bila objek ada hampir
+/// sepanjang segmen, selain itu tiap kejadian objek dengan rentang waktunya.
+fn describe_objects(known: &[&MotionSample], w: usize, h: usize) -> Option<String> {
+    if known.is_empty() {
+        return None;
+    }
+    // Kejadian: deret pasang berobjek yang berjarak paling lama OBJECT_EVENT_GAP_S.
+    let mut events: Vec<Vec<(f64, LocalMotion)>> = Vec::new();
+    for smp in known {
+        let Some(l) = smp.m.local else { continue };
+        match events.last_mut() {
+            Some(e) if smp.t_s - e.last().unwrap().0 <= OBJECT_EVENT_GAP_S + 1e-9 => {
+                e.push((smp.t_s, l))
+            }
+            _ => events.push(vec![(smp.t_s, l)]),
+        }
+    }
+    let span = |e: &Vec<(f64, LocalMotion)>| e.last().unwrap().0 - e[0].0;
+    events.retain(|e| span(e) >= OBJECT_EVENT_MIN_S - 1e-9);
+    if events.is_empty() {
+        return None;
+    }
+    let with_count: usize = events.iter().map(Vec::len).sum();
+    if events.len() == 1 && with_count as f32 >= OBJECT_MIN_SHARE * known.len() as f32 {
+        let locals: Vec<LocalMotion> = events[0].iter().map(|x| x.1).collect();
+        return Some(format!(
+            "ada objek bergerak {}",
+            object_phrase(&locals, w, h)
+        ));
+    }
+    if events.len() > OBJECT_EVENT_MAX {
+        events.sort_by(|a, b| span(b).total_cmp(&span(a)));
+        events.truncate(OBJECT_EVENT_MAX);
+        events.sort_by(|a, b| a[0].0.total_cmp(&b[0].0));
+    }
+    let parts: Vec<String> = events
+        .iter()
+        .map(|e| {
+            let locals: Vec<LocalMotion> = e.iter().map(|x| x.1).collect();
+            format!(
+                "{:.1}–{:.1} s {}",
+                e[0].0,
+                e.last().unwrap().0,
+                object_phrase(&locals, w, h)
+            )
+        })
+        .collect();
+    Some(format!("ada objek bergerak: {}", parts.join("; ")))
 }
 
 #[cfg(test)]
@@ -676,6 +736,50 @@ mod tests {
         assert_eq!(
             t.objects.as_deref(),
             Some("ada objek bergerak di kanan frame, ke arah kanan")
+        );
+    }
+
+    /// Objek di `cx` dengan kecepatan `(vx, vy)` px per pasang pada pasang `i` di `range`.
+    fn objects_at(
+        n: usize,
+        events: &[(std::ops::RangeInclusive<usize>, f32, f32, f32)],
+    ) -> Vec<MotionSample> {
+        seq(0.0, n, |i| GlobalMotion {
+            local: events
+                .iter()
+                .find(|e| e.0.contains(&i))
+                .map(|e| LocalMotion {
+                    cx: e.1,
+                    cy: 0.5,
+                    vx: e.2,
+                    vy: e.3,
+                    area: 0.1,
+                }),
+            ..m(0.0, 0.0, 1.0)
+        })
+    }
+
+    #[test]
+    fn separate_object_events_are_listed_with_times() {
+        // Kamera parkir asli: orang lewat di kanan, lalu mobil putih masuk
+        // dari bawah dan keluar ke kiri atas.
+        let s = objects_at(80, &[(3..=23, 0.8, 4.0, 0.0), (55..=75, 0.2, -3.0, -2.0)]);
+        assert_eq!(
+            describe(&s, 0.0, 20.0, W, H, false).objects.as_deref(),
+            Some(
+                "ada objek bergerak: 1.0–6.0 s di kanan frame, ke arah kanan; \
+                 14.0–19.0 s di kiri frame, ke arah kiri atas"
+            )
+        );
+    }
+
+    #[test]
+    fn one_brief_object_event_gets_its_time() {
+        // Dulu tidak disebut karena kurang dari 30% pasang.
+        let s = objects_at(80, &[(3..=23, 0.8, 4.0, 0.0)]);
+        assert_eq!(
+            describe(&s, 0.0, 20.0, W, H, false).objects.as_deref(),
+            Some("ada objek bergerak: 1.0–6.0 s di kanan frame, ke arah kanan")
         );
     }
 
