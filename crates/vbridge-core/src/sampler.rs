@@ -7,11 +7,14 @@ use crate::visual::{CHANGE_DIFF, FrameStat, hamming};
 pub const VIDEO_END_MARGIN_S: f64 = 0.05;
 /// dHash yang berbeda paling banyak sekian bit dianggap duplikat.
 pub const DUPLICATE_BITS: u32 = 4;
-/// Shot cinematic dan musik mendapat satu frame `puncak_objek` per jendela
-/// sepanjang ini: saat objek yang bergerak tampak terbesar. Pada kamera diam
-/// (pengawas, lorong) frame awal, tengah dan akhir sering kosong; orang atau
-/// mobil hanya lewat sebentar (set video asli `eval/`).
-pub const OBJECT_WINDOW_S: f64 = 15.0;
+/// Shot cinematic dan musik mendapat satu frame `puncak_objek` per kejadian
+/// gerak objek: saat objek yang bergerak tampak terbesar. Pada kamera diam
+/// (pengawas, parkiran, kelas) frame awal, tengah dan akhir sering kosong;
+/// orang atau mobil hanya lewat sebentar (set video asli `eval/`).
+/// Frame bergerak yang berjarak paling lama sekian detik satu kejadian.
+pub const OBJECT_EVENT_GAP_S: f64 = 1.0;
+/// Kejadian dengan lebih sedikit frame bergerak dari ini dianggap derau.
+pub const OBJECT_EVENT_MIN_FRAMES: usize = 2;
 /// Frame `akhir_shot` diambil sekian detik sebelum batas shot, di luar
 /// separuh dissolve (sampai 1 s).
 pub const END_MARGIN_S: f64 = 1.0;
@@ -37,6 +40,40 @@ pub fn reason_priority(reason: &str) -> u8 {
         r if r.starts_with("interval_") => 1,
         _ => 0,
     }
+}
+
+/// Kejadian gerak objek dalam `frames` (urut waktu): deret frame dengan objek
+/// bergerak yang berjarak paling lama [`OBJECT_EVENT_GAP_S`], minimal
+/// [`OBJECT_EVENT_MIN_FRAMES`] frame. Hasilnya `(waktu, luas)` saat objek
+/// tiap kejadian terbesar.
+fn object_events(frames: &[&FrameStat]) -> Vec<(f64, f32)> {
+    let mut out = Vec::new();
+    let mut run: Vec<(f64, f32)> = Vec::new();
+    let flush = |run: &mut Vec<(f64, f32)>, out: &mut Vec<(f64, f32)>| {
+        if run.len() >= OBJECT_EVENT_MIN_FRAMES {
+            let best = run
+                .iter()
+                .copied()
+                .reduce(|a, b| if b.1 > a.1 { b } else { a });
+            out.extend(best);
+        }
+        run.clear();
+    };
+    for f in frames {
+        let area = f.motion.and_then(|m| m.local).map_or(0.0, |l| l.area);
+        if area <= 0.0 {
+            continue;
+        }
+        if run
+            .last()
+            .is_some_and(|l| f.t_s - l.0 > OBJECT_EVENT_GAP_S + 1e-9)
+        {
+            flush(&mut run, &mut out);
+        }
+        run.push((f.t_s, area));
+    }
+    flush(&mut run, &mut out);
+    out
 }
 
 /// Pilih frame untuk shot `[start_s, end_s)` berprofil `profile`.
@@ -101,26 +138,15 @@ pub fn plan_picks(
                         reason: "akhir_shot",
                     },
                 ];
-                let mut w0 = start_s;
-                while w0 < end_s - 1e-9 {
-                    let w1 = (w0 + OBJECT_WINDOW_S).min(end_s);
-                    let mut best: Option<(f64, f32)> = None;
-                    for f in inner.iter().filter(|f| f.t_s >= w0 && f.t_s < w1) {
-                        let area = f.motion.and_then(|m| m.local).map_or(0.0, |l| l.area);
-                        if area > 0.0 && best.is_none_or(|b| area > b.1) {
-                            best = Some((f.t_s, area));
-                        }
-                    }
-                    if let Some((t, _)) = best
-                        && v.iter()
-                            .all(|p| (p.t_s - t).abs() >= OBJECT_MIN_GAP_S - 1e-9)
+                for (t, _) in object_events(&inner) {
+                    if v.iter()
+                        .all(|p| (p.t_s - t).abs() >= OBJECT_MIN_GAP_S - 1e-9)
                     {
                         v.push(Pick {
                             t_s: t,
                             reason: "puncak_objek",
                         });
                     }
-                    w0 = w1;
                 }
                 v
             }
@@ -189,12 +215,21 @@ pub fn plan_picks(
                 .map(|f| f.hash)
                 .unwrap_or_default()
         };
+        // Di antara prioritas sama, frame yang lebih akhir menang: teks dan
+        // gambar sering bertambah sepanjang shot. Frame puncak objek tidak
+        // pernah dibuang: dHash seluruh frame tidak melihat objek kecil.
         let mut order: Vec<Pick> = picks.clone();
-        order.sort_by_key(|p| std::cmp::Reverse(reason_priority(p.reason)));
+        order.sort_by(|a, b| {
+            reason_priority(b.reason)
+                .cmp(&reason_priority(a.reason))
+                .then(b.t_s.total_cmp(&a.t_s))
+        });
         let mut kept: Vec<(Pick, u64)> = Vec::new();
         for p in order {
             let h = hash_at(p.t_s);
-            if kept.iter().all(|(_, k)| hamming(*k, h) > DUPLICATE_BITS) {
+            if p.reason == "puncak_objek"
+                || kept.iter().all(|(_, k)| hamming(*k, h) > DUPLICATE_BITS)
+            {
                 kept.push((p, h));
             }
         }
@@ -397,35 +432,67 @@ mod tests {
         let p = plan_picks(0.0, 25.0, Profile::TalkingHead, &[], 25.0);
         assert_eq!(p.len(), 3);
     }
-    #[test]
-    fn cinematic_takes_the_largest_moving_object_per_window() {
-        // Kamera pengawas diam: mobil terbesar di 12 s, orang di 31 s; tanpa
-        // objek di 15..30 s. Satu frame puncak objek per jendela 15 s.
-        let mut st = stats(40.0, &[]);
-        for f in &mut st {
-            let area = match (f.t_s * 4.0).round() as i64 {
-                44..=52 => 0.1 + 0.02 * ((f.t_s * 4.0) as f32 - 44.0).min(4.0),
-                124 => 0.2,
-                _ => 0.0,
-            };
-            if area > 0.0 {
-                f.motion = Some(crate::motion::GlobalMotion {
-                    valid: 0.9,
-                    local: Some(crate::motion::LocalMotion {
-                        area,
-                        ..Default::default()
-                    }),
+    /// Pasang gerak objek seluas `area` pada frame proxy ke-`i` (4 fps).
+    fn with_objects(st: &mut [FrameStat], areas: &[(usize, f32)]) {
+        for &(i, area) in areas {
+            st[i].motion = Some(crate::motion::GlobalMotion {
+                valid: 0.9,
+                local: Some(crate::motion::LocalMotion {
+                    area,
                     ..Default::default()
-                });
-            }
+                }),
+                ..Default::default()
+            });
         }
-        let p = plan_picks(0.0, 40.0, Profile::Cinematic, &st, 40.0);
+    }
+
+    #[test]
+    fn cinematic_takes_one_object_peak_per_motion_event() {
+        // Kamera parkir diam (set asli person-bicycle-car): orang lewat di
+        // 1..3 s, lalu mobil yang lebih besar di 4,5..6,5 s, masih dalam 15 s yang
+        // sama. Tiap kejadian mendapat frame di saat objeknya terbesar; satu
+        // frame bergerak sendirian (9 s) dianggap derau.
+        let mut st = stats(20.0, &[]);
+        let mut areas: Vec<(usize, f32)> = (4..=12)
+            .map(|i| (i, if i == 8 { 0.12 } else { 0.1 }))
+            .collect();
+        areas.extend((18..=26).map(|i| (i, if i == 22 { 0.35 } else { 0.3 })));
+        areas.push((36, 0.2));
+        with_objects(&mut st, &areas);
+        let p = plan_picks(0.0, 20.0, Profile::Cinematic, &st, 20.0);
         let peaks: Vec<f64> = p
             .iter()
             .filter(|x| x.reason == "puncak_objek")
             .map(|x| x.t_s)
             .collect();
-        assert_eq!(peaks, vec![12.0, 31.0]);
+        assert_eq!(peaks, vec![2.0, 5.5]);
         assert_eq!(reason_priority("puncak_objek"), 3);
+    }
+
+    #[test]
+    fn object_peaks_are_kept_when_the_frame_hash_does_not_change() {
+        // Ruang kelas (set asli): kamera diam, pria berdiri dari kursi di 4,75 s.
+        // dHash seluruh frame tidak berubah karena orangnya kecil di frame.
+        let mut st = stats(16.0, &[]);
+        for f in &mut st {
+            f.hash = 0xF0F0;
+        }
+        with_objects(&mut st, &[(18, 0.1), (19, 0.13), (20, 0.11)]);
+        let p = plan_picks(0.0, 16.0, Profile::Cinematic, &st, 16.0);
+        assert_eq!(times(&p), vec![(0.5, "awal_shot"), (4.75, "puncak_objek")]);
+    }
+
+    #[test]
+    fn later_of_two_equal_priority_duplicates_is_kept() {
+        // Iklan Chrome asli: teks kedua muncul pelan di akhir shot. Frame
+        // tengah dan akhir nyaris sama; frame akhir sudah memuat lebih banyak.
+        let mut st = stats(8.0, &[]);
+        for f in &mut st {
+            if f.t_s >= 2.0 {
+                f.hash = 0xF0F0;
+            }
+        }
+        let p = plan_picks(0.0, 8.0, Profile::Cinematic, &st, 8.0);
+        assert_eq!(times(&p), vec![(0.5, "awal_shot"), (7.0, "akhir_shot")]);
     }
 }

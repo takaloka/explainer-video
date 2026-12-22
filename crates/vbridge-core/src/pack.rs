@@ -419,9 +419,17 @@ fn frame_items(timeline: &Timeline) -> Vec<FrameItem> {
     use crate::profile::Profile;
     use crate::sampler::reason_priority;
     let mut items = Vec::new();
+    let mut seen_shots = std::collections::HashSet::new();
     for seg in &timeline.segments {
         let screen = seg.profile == Some(Profile::ScreenRecording);
-        for f in &seg.frames {
+        for (k, f) in seg.frames.iter().enumerate() {
+            // Frame pertama tiap shot setara awal_shot: setiap shot terlihat
+            // dulu sebelum frame tambahan shot lain (shot pendek hanya punya
+            // frame tengah_shot).
+            let mut priority = reason_priority(&f.reason);
+            if k == 0 && seen_shots.insert(seg.shot_id) {
+                priority = priority.max(reason_priority("awal_shot"));
+            }
             // Rekaman layar langsung ke SCREEN_MIN_SIDE (teksnya ikut sebagai
             // baris OCR); lainnya turun satu tingkat.
             let long = f.w.max(f.h);
@@ -433,7 +441,7 @@ fn frame_items(timeline: &Timeline) -> Vec<FrameItem> {
             let smaller = tier.map(|t| crate::frames::target_dims(f.w, f.h, t));
             items.push(FrameItem {
                 t_s: f.t_s,
-                priority: reason_priority(&f.reason),
+                priority,
                 native: (f.w, f.h),
                 smaller,
             });
@@ -636,7 +644,7 @@ mod tests {
     use crate::timeline::{FrameRef, MediaSection, SCHEMA_VERSION, Segment};
     use crate::transcribe::TranscriptSegment;
 
-    /// Timeline 4 segmen dengan frame JPEG asli `w`x`h` berwarna beda.
+    /// Timeline 4 segmen dari satu shot, dengan frame JPEG asli `w`x`h` berwarna beda.
     fn budget_timeline(dir: &Path, w: u32, h: u32, profile: Profile) -> Timeline {
         std::fs::create_dir_all(dir.join("frames")).unwrap();
         let reasons = [
@@ -654,7 +662,7 @@ mod tests {
                 id: i as u32,
                 start_s: 2.0 * i as f64,
                 end_s: 2.0 * (i + 1) as f64,
-                shot_id: i as u32,
+                shot_id: 0,
                 profile: Some(profile),
                 frames: vec![FrameRef {
                     t_s: 2.0 * i as f64 + 0.5,
@@ -739,6 +747,29 @@ mod tests {
             kinds(&body),
             [
                 "text", "text", "image", "text", "text", "text", "image", "text", "text"
+            ]
+        );
+    }
+
+    #[test]
+    fn first_frame_of_every_shot_comes_before_extra_frames_of_others() {
+        // Iklan Chrome asli: shot terakhir (pendek, sesudah dissolve) hanya
+        // punya frame tengah_shot dan dulu kalah dari frame tambahan shot lain,
+        // sehingga isi shot itu (orang di hammock) tidak terlihat sama sekali.
+        let dir = tempfile::tempdir().unwrap();
+        let mut tl = budget_timeline(dir.path(), 512, 288, Profile::Cinematic);
+        tl.segments[3].shot_id = 1;
+        tl.segments[3].frames[0].reason = "tengah_shot".into();
+        let text = text_tokens(&tl, dir.path());
+        let budget = budget_for(text + 2 * 209 + 50);
+        let (body, stats) =
+            build_claude_request_budget(&tl, dir.path(), &opts(100), budget).unwrap();
+        assert_eq!(stats.images, 2);
+        // Tersisa: awal_shot (segmen 0) dan satu-satunya frame shot 1 (segmen 3).
+        assert_eq!(
+            kinds(&body),
+            [
+                "text", "text", "image", "text", "text", "text", "text", "image", "text"
             ]
         );
     }

@@ -24,9 +24,11 @@ def text_hit(truth, lines):
     for c in cands:
         if not c:
             continue
-        if t in c:
+        # spasi antarkata yang hilang (mis. 'openanewbrowser') tidak dihukum
+        tn, cn = t.replace(" ", ""), c.replace(" ", "")
+        if t in c or tn in cn:
             return 1.0
-        best = max(best, difflib.SequenceMatcher(None, t, c).ratio())
+        best = max(best, difflib.SequenceMatcher(None, tn, cn).ratio())
     return best
 
 def camera_label(sentence):
