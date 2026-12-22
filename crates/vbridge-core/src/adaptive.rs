@@ -34,7 +34,7 @@ use crate::timeline::{
 };
 use crate::transcribe::TranscriptSegment;
 use crate::vad::{EnergyVad, SpeechSpan, VoiceDetector, rms_dbfs, speech_ratio};
-use crate::visual::{FrameStat, proxy_dims, proxy_stats, shot_visual};
+use crate::visual::{FrameStat, proxy_dims, proxy_stats_with, shot_visual};
 use crate::{Error, Result};
 
 /// Hasil jalur audio.
@@ -66,6 +66,11 @@ pub(crate) fn run(
     let info = probe(input)?;
     remove_old_timeline(out_dir)?;
     let sha = crate::timeline::sha256_file(input)?;
+    let mut notes = Vec::new();
+    let opts = &AnalyzeOptions {
+        hwaccel: crate::gpu::usable(input, info.video_stream, opts.hwaccel, &mut notes),
+        ..opts.clone()
+    };
 
     let (audio, visual) = std::thread::scope(|scope| {
         let audio = scope.spawn(|| audio_path(input, &info, opts, engines, &sha));
@@ -269,6 +274,7 @@ pub(crate) fn run(
     Ok(Analysis {
         timeline,
         transcript: audio.status,
+        notes,
     })
 }
 
@@ -379,6 +385,7 @@ fn visual_path(
         "w": pw,
         "h": ph,
         "fps": crate::visual::PROXY_FPS,
+        "hwaccel": opts.hwaccel.to_string(),
     });
     let stats: Vec<FrameStat> = cached(
         cache,
@@ -386,7 +393,7 @@ fn visual_path(
         "proxy",
         versions::PROXY,
         Some(proxy_params),
-        || proxy_stats(input, info),
+        || proxy_stats_with(input, info, opts.hwaccel),
     )?;
     // Dissolve yang tidak tertangkap scdet (skornya rendah).
     let gradual: Vec<(f64, f32)> = stats

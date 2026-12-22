@@ -9,7 +9,7 @@ use crate::audio::{SILENCE_DBFS, extract_pcm16k, peak_dbfs};
 use crate::cache::{Cache, cached, transcript_from_rows, transcript_rows, versions};
 use crate::frames::{extract_frame, target_dims};
 use crate::probe::{MediaInfo, probe};
-use crate::shots::{detect_cuts, shots_from_cuts};
+use crate::shots::shots_from_cuts;
 use crate::timeline::{
     FrameRef, MediaSection, SCHEMA_VERSION, Segment, Timeline, assign_transcript, round3,
     sha256_file, split_shots,
@@ -51,6 +51,8 @@ pub struct AnalyzeOptions {
     pub diarize: bool,
     /// Paksa jumlah pembicara (bersama `diarize`).
     pub num_speakers: Option<usize>,
+    /// Decode video (proxy dan scdet) dengan GPU; bawaan CPU.
+    pub hwaccel: crate::gpu::Hwaccel,
 }
 
 impl Default for AnalyzeOptions {
@@ -63,6 +65,7 @@ impl Default for AnalyzeOptions {
             fixed_long_side: false,
             diarize: false,
             num_speakers: None,
+            hwaccel: crate::gpu::Hwaccel::None,
         }
     }
 }
@@ -87,6 +90,8 @@ pub enum TranscriptStatus {
 pub struct Analysis {
     pub timeline: Timeline,
     pub transcript: TranscriptStatus,
+    /// Catatan untuk pengguna, misalnya GPU yang diminta tetapi tidak bisa dipakai.
+    pub notes: Vec<String>,
 }
 
 /// Mesin opsional yang dipakai analisis.
@@ -225,6 +230,11 @@ fn analyze_fixed(
     remove_old_timeline(out_dir)?;
     let sha = sha256_file(input)?;
     let cache = engines.cache;
+    let mut notes = Vec::new();
+    let opts = &AnalyzeOptions {
+        hwaccel: crate::gpu::usable(input, info.video_stream, opts.hwaccel, &mut notes),
+        ..opts.clone()
+    };
 
     // Jalur audio dan jalur visual berjalan bersamaan.
     let (audio, visual) = std::thread::scope(|scope| {
@@ -271,6 +281,7 @@ fn analyze_fixed(
     Ok(Analysis {
         timeline,
         transcript: status,
+        notes,
     })
 }
 
@@ -370,9 +381,10 @@ pub(crate) fn cached_cuts(
     let params = serde_json::json!({
         "stream": info.video_stream,
         "threshold": opts.scene_threshold,
+        "hwaccel": opts.hwaccel.to_string(),
     });
     cached(cache, sha, "scdet", versions::SCDET, Some(params), || {
-        detect_cuts(input, info.video_stream, opts.scene_threshold)
+        crate::shots::detect_cuts_with(input, info.video_stream, opts.scene_threshold, opts.hwaccel)
     })
 }
 

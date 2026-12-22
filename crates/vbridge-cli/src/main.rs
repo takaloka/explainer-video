@@ -115,6 +115,22 @@ enum Command {
         /// Jangan baca atau tulis cache.
         #[arg(long)]
         no_cache: bool,
+        /// Pakai GPU bila ada: sama dengan --hwaccel auto --onnx-device auto.
+        /// Whisper memakai GPU bila vbridge dibangun dengan fitur whisper-cuda,
+        /// whisper-metal, whisper-vulkan atau whisper-hipblas.
+        #[arg(long)]
+        gpu: bool,
+        /// Decode video dengan GPU: none, auto, cuda, videotoolbox, d3d11va,
+        /// vaapi, qsv. Yang tidak bisa dipakai jatuh ke CPU dengan catatan.
+        #[arg(long)]
+        hwaccel: Option<vbridge_core::gpu::Hwaccel>,
+        /// Perangkat model ONNX: cpu, auto, cuda, tensorrt, coreml, directml.
+        /// Yang tidak tersedia di ONNX Runtime jatuh ke CPU.
+        #[arg(long)]
+        onnx_device: Option<vbridge_core::gpu::OnnxDevice>,
+        /// Paksa Whisper di CPU walaupun dibangun dengan fitur GPU.
+        #[arg(long)]
+        whisper_cpu: bool,
     },
     /// Susun badan permintaan Claude Messages API dari folder hasil `analyze`.
     Pack {
@@ -150,22 +166,39 @@ enum Command {
     },
 }
 
+/// Perangkat ONNX untuk baris "Perangkat:".
+fn onnx_report(used: bool, device: vbridge_core::gpu::OnnxDevice) -> String {
+    if !used {
+        return "ONNX tidak dipakai".to_string();
+    }
+    #[cfg(feature = "onnx")]
+    {
+        vbridge_core::onnx::device_report(device)
+    }
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = device;
+        "ONNX tidak dipakai".to_string()
+    }
+}
+
 fn load_transcriber(
     model: Option<&PathBuf>,
     language: Option<&str>,
+    use_gpu: bool,
 ) -> Result<Option<Box<dyn Transcriber>>> {
     let Some(model) = model else {
         return Ok(None);
     };
     #[cfg(feature = "whisper")]
     {
-        let t = vbridge_core::whisper::WhisperTranscriber::new(model, language)
+        let t = vbridge_core::whisper::WhisperTranscriber::with_gpu(model, language, use_gpu)
             .with_context(|| format!("gagal memuat model Whisper {}", model.display()))?;
         Ok(Some(Box::new(t)))
     }
     #[cfg(not(feature = "whisper"))]
     {
-        let _ = language;
+        let _ = (language, use_gpu);
         bail!(
             "--whisper-model {} diberikan, tetapi vbridge dibangun tanpa Whisper. \
              Bangun ulang dengan: cargo build --release --features whisper",
@@ -337,7 +370,18 @@ fn run(cli: Cli) -> Result<()> {
             max_segment,
             cache_dir,
             no_cache,
+            gpu,
+            hwaccel,
+            onnx_device,
+            whisper_cpu,
         } => {
+            use vbridge_core::gpu::{Hwaccel, OnnxDevice};
+            let hwaccel = hwaccel.unwrap_or(if gpu { Hwaccel::Auto } else { Hwaccel::None });
+            let onnx_device = onnx_device.unwrap_or(if gpu {
+                OnnxDevice::Auto
+            } else {
+                OnnxDevice::Cpu
+            });
             // Cek video dulu, supaya model yang besar tidak dimuat percuma.
             if !video.is_file() {
                 bail!("file video tidak ditemukan: {}", video.display());
@@ -357,7 +401,10 @@ fn run(cli: Cli) -> Result<()> {
                     "--ocr-det-model dan --ocr-rec-model hanya dipakai dengan --sampler adaptive"
                 );
             }
-            let transcriber = load_transcriber(whisper_model.as_ref(), language.as_deref())?;
+            let transcriber =
+                load_transcriber(whisper_model.as_ref(), language.as_deref(), !whisper_cpu)?;
+            #[cfg(feature = "onnx")]
+            vbridge_core::onnx::set_device(onnx_device);
             let (vad, faces, speaker) = load_detectors(
                 vad_model.as_ref(),
                 face_model.as_ref(),
@@ -379,6 +426,7 @@ fn run(cli: Cli) -> Result<()> {
                 fixed_long_side: long_side.is_some(),
                 diarize,
                 num_speakers: num_speakers.map(|n| n as usize),
+                hwaccel,
             };
             let engines = Engines {
                 transcriber: transcriber.as_deref(),
@@ -439,6 +487,19 @@ fn run(cli: Cli) -> Result<()> {
                     .map(|s| s.frames.len())
                     .sum::<usize>(),
                 out.join("timeline.json").display()
+            );
+            for note in &a.notes {
+                println!("Catatan: {note}");
+            }
+            let onnx_used = vad.is_some() || faces.is_some() || speaker.is_some();
+            println!(
+                "Perangkat: decode {hwaccel}, {}, Whisper {}",
+                onnx_report(onnx_used, onnx_device),
+                match (&transcriber, vbridge_core::gpu::whisper_gpu_backend()) {
+                    (None, _) => "tidak dipakai".to_string(),
+                    (Some(_), Some(b)) if !whisper_cpu => format!("GPU ({b})"),
+                    (Some(_), _) => "CPU".to_string(),
+                }
             );
             if let Some(c) = &cache {
                 println!(

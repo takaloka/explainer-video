@@ -233,6 +233,15 @@ pub fn proxy_dims(info: &MediaInfo) -> (u32, u32) {
 /// Decode proxy abu-abu [`PROXY_FPS`] fps dan hitung statistik tiap frame,
 /// tanpa menampung frame.
 pub fn proxy_stats(path: &Path, info: &MediaInfo) -> Result<Vec<FrameStat>> {
+    proxy_stats_with(path, info, crate::gpu::Hwaccel::None)
+}
+
+/// Seperti [`proxy_stats`], dengan decode `hwaccel`.
+pub fn proxy_stats_with(
+    path: &Path,
+    info: &MediaInfo,
+    hwaccel: crate::gpu::Hwaccel,
+) -> Result<Vec<FrameStat>> {
     use std::ffi::OsStr;
 
     if !path.exists() {
@@ -242,6 +251,8 @@ pub fn proxy_stats(path: &Path, info: &MediaInfo) -> Result<Vec<FrameStat>> {
     let vf = format!("fps={PROXY_FPS},scale={w}:{h},setsar=1,format=gray");
     let input = crate::cmd::input(path);
     let map = format!("0:{}", info.video_stream);
+    // `-nostdin` boleh berulang; dipakai sebagai pengisi bila tanpa hwaccel.
+    let hw = hwaccel.input_args();
     let a = |s: &'static str| -> &OsStr { s.as_ref() };
     let (w, h) = (w as usize, h as usize);
     let mut out: Vec<FrameStat> = Vec::new();
@@ -256,6 +267,8 @@ pub fn proxy_stats(path: &Path, info: &MediaInfo) -> Result<Vec<FrameStat>> {
             a("-hide_banner"),
             a("-loglevel"),
             a("error"),
+            a(hw.first().copied().unwrap_or("-nostdin")),
+            a(hw.get(1).copied().unwrap_or("-nostdin")),
             a("-i"),
             &input,
             a("-map"),

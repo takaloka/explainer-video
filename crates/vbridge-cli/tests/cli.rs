@@ -547,3 +547,54 @@ fn cache_dir_and_no_cache_conflict() {
         .assert()
         .failure();
 }
+
+#[test]
+fn gpu_flag_reports_devices_and_falls_back_to_cpu() {
+    let out = tempfile::tempdir().unwrap();
+    let s = analyze_stdout(
+        "three_scenes.mp4",
+        out.path(),
+        &["--gpu", "--no-cache"],
+        &[],
+    );
+    assert!(s.contains("Perangkat: decode auto"), "{s}");
+    assert!(s.contains("Whisper "), "{s}");
+}
+
+#[test]
+fn missing_hwaccel_is_a_note_not_a_failure() {
+    let video = fixture("three_scenes.mp4");
+    let info = vbridge_core::probe::probe(&video).unwrap();
+    if vbridge_core::gpu::works(&video, info.video_stream, vbridge_core::gpu::Hwaccel::Cuda) {
+        return;
+    }
+    let out = tempfile::tempdir().unwrap();
+    let s = analyze_stdout(
+        "three_scenes.mp4",
+        out.path(),
+        &["--hwaccel", "cuda", "--no-cache"],
+        &[],
+    );
+    assert!(
+        s.contains("Catatan: decode GPU (cuda) tidak bisa dipakai"),
+        "{s}"
+    );
+    assert!(s.contains("3 segmen"), "{s}");
+}
+
+#[test]
+fn unknown_hwaccel_and_onnx_device_are_rejected() {
+    let out = tempfile::tempdir().unwrap();
+    for args in [["--hwaccel", "nvenc"], ["--onnx-device", "npu"]] {
+        let a = vbridge()
+            .arg("analyze")
+            .arg(fixture("three_scenes.mp4"))
+            .arg("-o")
+            .arg(out.path())
+            .args(args)
+            .assert()
+            .failure();
+        let e = String::from_utf8_lossy(&a.get_output().stderr).to_string();
+        assert!(e.contains(args[1]), "{e}");
+    }
+}

@@ -9,6 +9,11 @@ license.workspace = true
 [features]
 default = []
 whisper = ["dep:whisper-rs"]
+# Whisper di GPU (butuh toolkit masing-masing saat build).
+whisper-cuda = ["whisper", "whisper-rs/cuda"]
+whisper-metal = ["whisper", "whisper-rs/metal"]
+whisper-vulkan = ["whisper", "whisper-rs/vulkan"]
+whisper-hipblas = ["whisper", "whisper-rs/hipblas"]
 onnx = ["dep:ort"]
 # OCR teks layar dengan ocrs (butuh Rust 1.94 karena rten).
 ocr = ["dep:ocrs", "dep:rten"]

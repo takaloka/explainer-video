@@ -22,7 +22,9 @@ assert_cmd = "2.2"
 tempfile = "3"
 ocrs = "0.14"
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic", "std"] }
+# cuda, tensorrt, coreml dan directml hanya membuka API execution provider; dengan load-dynamic
+# tidak ada yang diunduh saat build.
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic", "std", "cuda", "tensorrt", "coreml", "directml"] }
 
 # Model OCR jauh lebih lambat tanpa optimasi; tes memakai build dev.
 [profile.dev.package.rten]

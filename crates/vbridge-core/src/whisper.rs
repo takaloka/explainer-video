@@ -21,6 +21,13 @@ fn err(e: impl std::fmt::Display) -> Error {
 impl WhisperTranscriber {
     /// Muat model ggml dari `model_path`. `language` misalnya `"id"`, atau `None` untuk deteksi otomatis.
     pub fn new(model_path: &Path, language: Option<&str>) -> Result<Self> {
+        Self::with_gpu(model_path, language, true)
+    }
+
+    /// Seperti [`Self::new`]; `use_gpu` `false` memaksa CPU pada build dengan
+    /// fitur GPU (`whisper-cuda`, `whisper-metal`, `whisper-vulkan`, `whisper-hipblas`).
+    /// Tanpa fitur GPU, Whisper selalu di CPU.
+    pub fn with_gpu(model_path: &Path, language: Option<&str>, use_gpu: bool) -> Result<Self> {
         if !model_path.is_file() {
             return Err(Error::NotFound(model_path.to_path_buf()));
         }
@@ -33,8 +40,9 @@ impl WhisperTranscriber {
         }
         // Tanpa backend log, kait ini membungkam log whisper.cpp/GGML di stderr.
         whisper_rs::install_logging_hooks();
-        let ctx = WhisperContext::new_with_params(model_path, WhisperContextParameters::default())
-            .map_err(err)?;
+        let mut params = WhisperContextParameters::default();
+        params.use_gpu(use_gpu && crate::gpu::whisper_gpu_backend().is_some());
+        let ctx = WhisperContext::new_with_params(model_path, params).map_err(err)?;
         // Bahasa dan cara decoding ikut id cache: keduanya mengubah transkrip.
         let kind = format!("whisper:1:{}:beam{BEAM_SIZE}", language.unwrap_or("auto"));
         Ok(Self {

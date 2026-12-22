@@ -162,6 +162,16 @@ pub fn shots_from_cuts(cuts: &[f64], duration_s: f64) -> Vec<Shot> {
 /// Jalankan `scdet` pada proxy kecil dari stream video `stream` (indeks ffprobe)
 /// dan kembalikan waktu potongan (detik dari awal file).
 pub fn detect_cuts(path: &Path, stream: usize, threshold: f64) -> Result<Vec<f64>> {
+    detect_cuts_with(path, stream, threshold, crate::gpu::Hwaccel::None)
+}
+
+/// Seperti [`detect_cuts`], dengan decode `hwaccel`.
+pub fn detect_cuts_with(
+    path: &Path,
+    stream: usize,
+    threshold: f64,
+    hwaccel: crate::gpu::Hwaccel,
+) -> Result<Vec<f64>> {
     if !(0.0..=100.0).contains(&threshold) {
         return Err(Error::InvalidOption(format!(
             "ambang scdet harus 0 sampai 100, bukan {threshold}"
@@ -176,6 +186,8 @@ pub fn detect_cuts(path: &Path, stream: usize, threshold: f64) -> Result<Vec<f64
     let input = crate::cmd::input(path);
     let map = format!("0:{stream}");
     let a = |s: &'static str| -> &OsStr { s.as_ref() };
+    // `-nostdin` boleh berulang; dipakai sebagai pengisi bila tanpa hwaccel.
+    let hw = hwaccel.input_args();
     let out = run(
         "ffmpeg",
         &[
@@ -183,6 +195,8 @@ pub fn detect_cuts(path: &Path, stream: usize, threshold: f64) -> Result<Vec<f64
             a("-hide_banner"),
             a("-loglevel"),
             a("error"),
+            a(hw.first().copied().unwrap_or("-nostdin")),
+            a(hw.get(1).copied().unwrap_or("-nostdin")),
             a("-i"),
             &input,
             a("-map"),

@@ -181,3 +181,28 @@ fn cam_separates_two_male_voices_and_keeps_one_voice_whole() {
     let one = cam_turns("one_voice.mp4");
     assert_eq!(count_speakers(&one), 1, "{one:?}");
 }
+
+#[test]
+fn gpu_device_without_gpu_runtime_falls_back_to_cpu_with_the_same_spans() {
+    use vbridge_core::gpu::OnnxDevice;
+    let (Some(()), Some(model)) = (runtime(), env_path("VBRIDGE_SILERO_MODEL")) else {
+        return;
+    };
+    let pcm = extract_pcm16k(&fixture("speech.mp4")).unwrap().unwrap();
+    vbridge_core::onnx::set_device(OnnxDevice::Cpu);
+    let cpu = SileroVad::new(&model).unwrap().detect(&pcm).unwrap();
+    let report = vbridge_core::onnx::device_report(OnnxDevice::Cuda);
+    let used = vbridge_core::onnx::effective_provider(OnnxDevice::Cuda);
+    vbridge_core::onnx::set_device(OnnxDevice::Cuda);
+    let gpu = SileroVad::new(&model).unwrap().detect(&pcm);
+    vbridge_core::onnx::set_device(OnnxDevice::Cpu);
+    if used == "CPU" {
+        assert!(
+            report.contains("CPU") && report.contains("CUDA"),
+            "{report}"
+        );
+        assert_eq!(gpu.unwrap(), cpu);
+    } else {
+        assert!(gpu.is_ok());
+    }
+}
