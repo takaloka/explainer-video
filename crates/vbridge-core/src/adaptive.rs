@@ -378,23 +378,32 @@ fn visual_path(
     sha: &str,
 ) -> Result<VisualOut> {
     let (cache, faces) = (engines.cache, engines.faces);
-    let cuts = crate::pipeline::cached_cuts(cache, sha, input, info, opts)?;
-    let (pw, ph) = proxy_dims(info);
-    let proxy_params = serde_json::json!({
-        "stream": info.video_stream,
-        "w": pw,
-        "h": ph,
-        "fps": crate::visual::PROXY_FPS,
-        "hwaccel": opts.hwaccel.to_string(),
+    // scdet dan proxy masing-masing men-decode seluruh video; keduanya
+    // berjalan bersamaan (dua proses ffmpeg), hasilnya sama dengan berurutan.
+    let (cuts, stats) = std::thread::scope(|scope| {
+        let cuts = scope.spawn(|| crate::pipeline::cached_cuts(cache, sha, input, info, opts));
+        let (pw, ph) = proxy_dims(info);
+        let proxy_params = serde_json::json!({
+            "stream": info.video_stream,
+            "w": pw,
+            "h": ph,
+            "fps": crate::visual::PROXY_FPS,
+            "hwaccel": opts.hwaccel.to_string(),
+        });
+        let stats: Result<Vec<FrameStat>> = cached(
+            cache,
+            sha,
+            "proxy",
+            versions::PROXY,
+            Some(proxy_params),
+            || proxy_stats_with(input, info, opts.hwaccel),
+        );
+        let cuts = cuts
+            .join()
+            .unwrap_or_else(|_| Err(Error::Parse("thread scdet panik".into())));
+        (cuts, stats)
     });
-    let stats: Vec<FrameStat> = cached(
-        cache,
-        sha,
-        "proxy",
-        versions::PROXY,
-        Some(proxy_params),
-        || proxy_stats_with(input, info, opts.hwaccel),
-    )?;
+    let (cuts, stats) = (cuts?, stats?);
     // Dissolve yang tidak tertangkap scdet (skornya rendah).
     let gradual: Vec<(f64, f32)> = stats
         .iter()

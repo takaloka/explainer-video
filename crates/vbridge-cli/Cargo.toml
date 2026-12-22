@@ -26,7 +26,9 @@ clap.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 tiny_http = "0.12"
-ureq = { version = "3.6", default-features = false, features = ["rustls", "gzip"] }
+# TLS rustls dengan ring (bukan aws-lc-rs, yang di Windows butuh CMake dan NASM).
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 
 [dev-dependencies]
 image.workspace = true

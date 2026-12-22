@@ -71,6 +71,11 @@ impl Client {
 
     /// Kirim badan JSON; kembalikan jawaban dan badan jawaban mentah.
     pub fn send(&self, body: &[u8]) -> Result<(Answer, serde_json::Value)> {
+        // Penyedia kripto TLS (ring) untuk seluruh proses; sudah terpasang = tidak apa.
+        // ring dipilih (bukan aws-lc-rs) karena build di Windows tidak butuh
+        // CMake dan NASM; ring belum punya pertukaran kunci pasca-kuantum.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(self.timeout))
