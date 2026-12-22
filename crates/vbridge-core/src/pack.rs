@@ -180,6 +180,14 @@ fn assemble(
         m.height,
         timeline.segments.len()
     );
+    if !timeline.speakers.is_empty() {
+        let list: Vec<String> = timeline
+            .speakers
+            .iter()
+            .map(|sp| format!("{} ({:.1} s bicara)", sp.id, sp.speech_s))
+            .collect();
+        intro.push_str(&format!(" Pembicara terdeteksi: {}.", list.join(", ")));
+    }
     if !m.persistent_text.is_empty() {
         intro.push_str(&format!(
             " Teks yang tampil hampir sepanjang video: {}.",
@@ -199,6 +207,9 @@ fn assemble(
         }
         if let Some(o) = &seg.objects_motion {
             header.push_str(&format!("\nGerak objek: {o}"));
+        }
+        if !seg.speakers.is_empty() {
+            header.push_str(&format!("\nPembicara: {}", seg.speakers.join(", ")));
         }
         push_text(&mut content, header);
         for frame in &seg.frames {
@@ -480,6 +491,7 @@ mod tests {
                 audio_tracks: 1,
                 ..Default::default()
             },
+            speakers: Vec::new(),
             segments,
         }
     }
@@ -730,6 +742,7 @@ mod tests {
                 audio_tracks: 1,
                 ..Default::default()
             },
+            speakers: Vec::new(),
             segments,
         }
     }
@@ -848,6 +861,33 @@ mod tests {
         let plain = timeline_with_frames(dir.path());
         let (b2, _) = build_claude_request(&plain, dir.path(), &opts(100)).unwrap();
         assert!(!texts(&b2).iter().any(|x| x.contains("Teks")));
+    }
+
+    #[test]
+    fn speakers_are_in_the_intro_and_segment_header() {
+        use crate::timeline::SpeakerInfo;
+        let dir = tempfile::tempdir().unwrap();
+        let mut tl = timeline_with_frames(dir.path());
+        tl.speakers = vec![
+            SpeakerInfo {
+                id: "S1".into(),
+                speech_s: 5.25,
+            },
+            SpeakerInfo {
+                id: "S2".into(),
+                speech_s: 3.0,
+            },
+        ];
+        tl.segments[1].speakers = vec!["S2".into(), "S1".into()];
+        let (body, _) = build_claude_request(&tl, dir.path(), &opts(100)).unwrap();
+        let t = texts(&body);
+        assert!(
+            t[0].contains("Pembicara terdeteksi: S1 (5.2 s bicara), S2 (3.0 s bicara)."),
+            "{}",
+            t[0]
+        );
+        let h1 = t.iter().find(|x| x.contains("segmen 1")).unwrap();
+        assert!(h1.ends_with("\nPembicara: S2, S1"), "{h1}");
     }
 
     #[test]

@@ -449,3 +449,103 @@ fn no_reader_means_no_on_screen_text() {
     );
     assert!(a.timeline.media.persistent_text.is_empty());
 }
+
+/// Transkrip tetap untuk two_voices: satu kalimat di tiap blok suara.
+struct Blocks;
+
+impl Transcriber for Blocks {
+    fn transcribe(&self, _pcm: &[f32]) -> Result<Vec<TranscriptSegment>> {
+        Ok([(0.2, 2.4), (3.2, 5.4), (6.2, 8.4), (9.2, 11.4)]
+            .iter()
+            .map(|&(a, b)| TranscriptSegment {
+                start_s: a,
+                end_s: b,
+                speaker: None,
+                text: "kalimat".into(),
+            })
+            .collect())
+    }
+}
+
+fn run_with(name: &str, opts: &AnalyzeOptions, engines: &Engines) -> Analysis {
+    let out = tempfile::tempdir().unwrap();
+    analyze_with(&fixture(name), out.path(), opts, engines).unwrap()
+}
+
+fn diarizing() -> AnalyzeOptions {
+    AnalyzeOptions {
+        diarize: true,
+        ..adaptive()
+    }
+}
+
+#[test]
+fn diarize_labels_two_voices() {
+    let a = run_with(
+        "two_voices.mp4",
+        &diarizing(),
+        &Engines {
+            transcriber: Some(&Blocks),
+            ..Engines::default()
+        },
+    );
+    let tl = &a.timeline;
+    let ids: Vec<&str> = tl.speakers.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, vec!["S1", "S2"]);
+    for s in &tl.speakers {
+        assert!((4.0..=6.5).contains(&s.speech_s), "{s:?}");
+    }
+    let labels: Vec<Option<&str>> = tl
+        .segments
+        .iter()
+        .flat_map(|s| &s.transcript)
+        .map(|t| t.speaker.as_deref())
+        .collect();
+    assert_eq!(labels, vec![Some("S1"), Some("S2"), Some("S1"), Some("S2")]);
+    let seg_speakers: Vec<&String> = tl.segments.iter().flat_map(|s| &s.speakers).collect();
+    assert!(seg_speakers.iter().any(|s| *s == "S1") && seg_speakers.iter().any(|s| *s == "S2"));
+}
+
+#[test]
+fn one_voice_gets_no_labels() {
+    let a = run_with(
+        "one_voice.mp4",
+        &diarizing(),
+        &Engines {
+            transcriber: Some(&Blocks),
+            ..Engines::default()
+        },
+    );
+    let tl = &a.timeline;
+    assert_eq!(tl.speakers.len(), 1, "{:?}", tl.speakers);
+    assert!(tl.segments.iter().all(|s| s.speakers.is_empty()));
+    assert!(
+        tl.segments
+            .iter()
+            .flat_map(|s| &s.transcript)
+            .all(|t| t.speaker.is_none())
+    );
+}
+
+#[test]
+fn diarize_is_off_by_default() {
+    let a = run_with("two_voices.mp4", &adaptive(), &Engines::default());
+    assert!(a.timeline.speakers.is_empty());
+    assert!(a.timeline.segments.iter().all(|s| s.speakers.is_empty()));
+}
+
+#[test]
+fn zero_speakers_is_rejected() {
+    let out = tempfile::tempdir().unwrap();
+    let err = analyze_with(
+        &fixture("two_voices.mp4"),
+        out.path(),
+        &AnalyzeOptions {
+            num_speakers: Some(0),
+            ..diarizing()
+        },
+        &Engines::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("pembicara"), "{err}");
+}

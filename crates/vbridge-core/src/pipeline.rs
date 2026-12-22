@@ -46,6 +46,10 @@ pub struct AnalyzeOptions {
     pub adaptive: bool,
     /// Mode adaptive: pakai `long_side` untuk semua profil, bukan ukuran per profil.
     pub fixed_long_side: bool,
+    /// Mode adaptive: bedakan pembicara (MFCC, atau `Engines::speaker`).
+    pub diarize: bool,
+    /// Paksa jumlah pembicara (bersama `diarize`).
+    pub num_speakers: Option<usize>,
 }
 
 impl Default for AnalyzeOptions {
@@ -56,6 +60,8 @@ impl Default for AnalyzeOptions {
             max_segment_s: crate::timeline::DEFAULT_MAX_SEGMENT_S,
             adaptive: false,
             fixed_long_side: false,
+            diarize: false,
+            num_speakers: None,
         }
     }
 }
@@ -90,6 +96,8 @@ pub struct Engines<'a> {
     pub vad: Option<&'a dyn crate::vad::VoiceDetector>,
     /// Detektor wajah untuk mode adaptive; tanpa ini jumlah wajah tidak diketahui.
     pub faces: Option<&'a dyn crate::faces::FaceDetector>,
+    /// Embedding pembicara untuk diarisasi; tanpa ini dipakai MFCC.
+    pub speaker: Option<&'a dyn crate::diarize::SpeakerEmbedder>,
     /// Pembaca teks layar untuk mode adaptive; tanpa ini OCR dilewati.
     pub ocr: Option<&'a dyn crate::ocr::TextReader>,
 }
@@ -114,6 +122,9 @@ fn validate(opts: &AnalyzeOptions) -> Result<()> {
         return Err(Error::InvalidOption(
             "sisi panjang frame minimal 2 px".into(),
         ));
+    }
+    if opts.num_speakers == Some(0) {
+        return Err(Error::InvalidOption("jumlah pembicara minimal 1".into()));
     }
     if !(opts.max_segment_s.is_finite() && opts.max_segment_s >= MIN_SEGMENT_S) {
         return Err(Error::InvalidOption(format!(
@@ -235,6 +246,7 @@ fn analyze_fixed(
             objects_motion: None,
             frames: vec![frame],
             transcript,
+            speakers: Vec::new(),
             on_screen_text: Vec::new(),
         })
         .collect();
@@ -242,6 +254,7 @@ fn analyze_fixed(
     let timeline = Timeline {
         version: SCHEMA_VERSION.to_string(),
         media: media_section(input, &info)?,
+        speakers: Vec::new(),
         segments,
     };
     write_timeline(out_dir, &timeline)?;

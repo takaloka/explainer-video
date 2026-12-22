@@ -54,7 +54,18 @@ pub(crate) mod ser {
 pub struct Timeline {
     pub version: String,
     pub media: MediaSection,
+    /// Pembicara hasil diarisasi (mode adaptive dengan `diarize`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speakers: Vec<SpeakerInfo>,
     pub segments: Vec<Segment>,
+}
+
+/// Satu pembicara dan total detik bicaranya.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpeakerInfo {
+    pub id: String,
+    #[serde(serialize_with = "ser::r3")]
+    pub speech_s: f64,
 }
 
 /// Info media. `width`/`height` adalah ukuran tampilan (rotasi sudah diterapkan).
@@ -108,6 +119,9 @@ pub struct Segment {
     pub frames: Vec<FrameRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcript: Vec<TranscriptSegment>,
+    /// Pembicara yang bicara di segmen ini (hanya bila ada ≥ 2 pembicara).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speakers: Vec<String>,
     /// Teks layar baru di segmen ini (OCR, sudah dideduplikasi).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_screen_text: Vec<ScreenText>,
@@ -337,6 +351,7 @@ mod tests {
                 audio_tracks: 0,
                 ..Default::default()
             },
+            speakers: Vec::new(),
             segments: vec![Segment {
                 id: 0,
                 start_s: 0.0,
@@ -356,6 +371,7 @@ mod tests {
         );
         assert!(json.contains("\"end_s\":21.667"), "{json}");
         assert!(json.contains("\"version\":\"0.1\""), "{json}");
+        assert!(!json.contains("speakers"), "{json}");
     }
 
     #[test]

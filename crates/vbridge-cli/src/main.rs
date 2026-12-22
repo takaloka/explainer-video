@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
+use vbridge_core::diarize::SpeakerEmbedder;
 use vbridge_core::faces::FaceDetector;
 use vbridge_core::pack::{
     DEFAULT_MAX_IMAGES, PackOptions, build_claude_request, build_claude_request_budget,
@@ -63,6 +64,18 @@ enum Command {
         /// Model wajah UltraFace (`version-RFB-320.onnx`, butuh build --features onnx).
         #[arg(long)]
         face_model: Option<PathBuf>,
+        /// Bedakan pembicara (label S1, S2, ... di transkrip). Tanpa
+        /// --speaker-model dipakai MFCC tanpa model.
+        #[arg(long)]
+        diarize: bool,
+        /// Model embedding pembicara CAM++ WeSpeaker
+        /// (`wespeaker_en_voxceleb_CAM++.onnx`, butuh build --features onnx).
+        /// Menyalakan --diarize.
+        #[arg(long)]
+        speaker_model: Option<PathBuf>,
+        /// Paksa jumlah pembicara. Menyalakan --diarize.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        num_speakers: Option<u32>,
         /// Pustaka ONNX Runtime (libonnxruntime.so/.dylib/onnxruntime.dll).
         /// Tanpa ini dipakai variabel lingkungan ORT_DYLIB_PATH.
         #[arg(long)]
@@ -138,29 +151,31 @@ fn load_transcriber(
     }
 }
 
-/// Detektor model ONNX yang diminta lewat opsi.
+/// Model ONNX yang diminta lewat opsi.
 type Detectors = (
     Option<Box<dyn VoiceDetector>>,
     Option<Box<dyn FaceDetector>>,
+    Option<Box<dyn SpeakerEmbedder>>,
 );
 
 fn load_detectors(
     vad_model: Option<&PathBuf>,
     face_model: Option<&PathBuf>,
+    speaker_model: Option<&PathBuf>,
     onnxruntime: Option<&PathBuf>,
 ) -> Result<Detectors> {
-    if vad_model.is_none() && face_model.is_none() {
+    if vad_model.is_none() && face_model.is_none() && speaker_model.is_none() {
         if let Some(lib) = onnxruntime {
             bail!(
-                "--onnxruntime {} hanya dipakai bersama --vad-model atau --face-model",
+                "--onnxruntime {} hanya dipakai bersama --vad-model, --face-model atau --speaker-model",
                 lib.display()
             );
         }
-        return Ok((None, None));
+        return Ok((None, None, None));
     }
     #[cfg(feature = "onnx")]
     {
-        for m in [vad_model, face_model].into_iter().flatten() {
+        for m in [vad_model, face_model, speaker_model].into_iter().flatten() {
             if !m.is_file() {
                 bail!("file model tidak ditemukan: {}", m.display());
             }
@@ -175,12 +190,19 @@ fn load_detectors(
             Some(m) => Some(Box::new(vbridge_core::faces::UltraFace::new(m)?)),
             None => None,
         };
-        Ok((vad, faces))
+        let speaker: Option<Box<dyn SpeakerEmbedder>> = match speaker_model {
+            Some(m) => Some(Box::new(vbridge_core::speaker_onnx::CamEmbedder::new(m)?)),
+            None => None,
+        };
+        Ok((vad, faces, speaker))
     }
     #[cfg(not(feature = "onnx"))]
     {
         let _ = onnxruntime;
-        let m = vad_model.or(face_model).expect("salah satu ada");
+        let m = vad_model
+            .or(face_model)
+            .or(speaker_model)
+            .expect("salah satu ada");
         bail!(
             "model {} diberikan, tetapi vbridge dibangun tanpa ONNX. \
              Bangun ulang dengan: cargo build --release --features onnx",
@@ -230,6 +252,9 @@ fn run(cli: Cli) -> Result<()> {
             long_side,
             vad_model,
             face_model,
+            diarize,
+            speaker_model,
+            num_speakers,
             onnxruntime,
             ocr_det_model,
             ocr_rec_model,
@@ -244,15 +269,22 @@ fn run(cli: Cli) -> Result<()> {
             if !adaptive && (vad_model.is_some() || face_model.is_some()) {
                 bail!("--vad-model dan --face-model hanya dipakai dengan --sampler adaptive");
             }
+            let diarize = diarize || speaker_model.is_some() || num_speakers.is_some();
+            if !adaptive && diarize {
+                bail!(
+                    "--diarize, --speaker-model dan --num-speakers hanya dipakai dengan --sampler adaptive"
+                );
+            }
             if !adaptive && ocr_det_model.is_some() {
                 bail!(
                     "--ocr-det-model dan --ocr-rec-model hanya dipakai dengan --sampler adaptive"
                 );
             }
             let transcriber = load_transcriber(whisper_model.as_ref(), language.as_deref())?;
-            let (vad, faces) = load_detectors(
+            let (vad, faces, speaker) = load_detectors(
                 vad_model.as_ref(),
                 face_model.as_ref(),
+                speaker_model.as_ref(),
                 onnxruntime.as_ref(),
             )?;
             let ocr = load_ocr(ocr_det_model.as_ref(), ocr_rec_model.as_ref())?;
@@ -262,11 +294,14 @@ fn run(cli: Cli) -> Result<()> {
                 max_segment_s: max_segment,
                 adaptive,
                 fixed_long_side: long_side.is_some(),
+                diarize,
+                num_speakers: num_speakers.map(|n| n as usize),
             };
             let engines = Engines {
                 transcriber: transcriber.as_deref(),
                 vad: vad.as_deref(),
                 faces: faces.as_deref(),
+                speaker: speaker.as_deref(),
                 ocr: ocr.as_deref(),
             };
             let a = analyze_with(&video, &out, &opts, &engines)
@@ -306,8 +341,13 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 String::new()
             };
+            let who = if diarize {
+                format!(", {} pembicara", a.timeline.speakers.len())
+            } else {
+                String::new()
+            };
             println!(
-                "{} segmen, {} frame{profile}, {status}{screen}. Hasil: {}",
+                "{} segmen, {} frame{profile}, {status}{who}{screen}. Hasil: {}",
                 a.timeline.segments.len(),
                 a.timeline
                     .segments

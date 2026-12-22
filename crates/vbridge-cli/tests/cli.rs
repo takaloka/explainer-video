@@ -423,3 +423,49 @@ fn ocr_reads_screen_text_end_to_end() {
         .collect();
     assert!(texts.contains(&"Narasumber: Ketua Komunitas"), "{texts:?}");
 }
+
+#[test]
+fn diarize_flag_finds_two_speakers() {
+    let out = tempfile::tempdir().unwrap();
+    let a = vbridge()
+        .arg("analyze")
+        .arg(fixture("two_voices.mp4"))
+        .arg("-o")
+        .arg(out.path())
+        .arg("--diarize")
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&a.get_output().stdout).to_string();
+    assert!(stdout.contains("2 pembicara"), "{stdout}");
+    let tl = timeline(out.path());
+    assert_eq!(tl["speakers"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn diarize_needs_adaptive_sampler() {
+    let e = analyze_fails(&["--sampler", "fixed", "--diarize"]);
+    assert!(e.contains("--sampler adaptive"), "{e}");
+}
+
+#[test]
+fn num_speakers_must_be_positive() {
+    let e = analyze_fails(&["--num-speakers", "0"]);
+    assert!(
+        e.contains("--num-speakers") && !e.contains("unexpected argument"),
+        "{e}"
+    );
+}
+
+#[cfg(not(feature = "onnx"))]
+#[test]
+fn speaker_model_without_feature_says_how_to_build() {
+    let e = analyze_fails(&["--speaker-model", "/x/cam.onnx"]);
+    assert!(e.contains("--features onnx"), "{e}");
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+fn speaker_model_path_must_exist() {
+    let e = analyze_fails(&["--speaker-model", "/x/cam.onnx"]);
+    assert!(e.contains("/x/cam.onnx"), "{e}");
+}

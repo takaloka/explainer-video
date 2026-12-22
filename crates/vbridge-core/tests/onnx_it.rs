@@ -121,11 +121,10 @@ fn ultraface_finds_no_face_in_test_patterns() {
 
 #[test]
 fn missing_speaker_model_is_reported_with_its_path() {
-    let err = vbridge_core::speaker_onnx::CamEmbedder::new(std::path::Path::new(
-        "/tidak/ada/cam.onnx",
-    ))
-    .err()
-    .expect("harus gagal");
+    let err =
+        vbridge_core::speaker_onnx::CamEmbedder::new(std::path::Path::new("/tidak/ada/cam.onnx"))
+            .err()
+            .expect("harus gagal");
     assert!(err.to_string().contains("/tidak/ada/cam.onnx"), "{err}");
 }
 

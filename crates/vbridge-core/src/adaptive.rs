@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::audio::{SILENCE_DBFS, extract_pcm16k, peak_dbfs};
 use crate::camera::{MotionSample, MotionText, describe as describe_motion};
+use crate::diarize::{
+    MfccEmbedder, SpeakerEmbedder, Turn, count_speakers, diarize, label_transcript, speaker_id,
+    speakers_in, speech_seconds,
+};
 use crate::faces::{FaceDetector, FaceStats, face_stats};
 use crate::frames::{extract_frame, target_dims};
 use crate::ocr::{Deduped, FrameText, OcrLine, TextReader, clean_line, dedupe, ocr_candidate};
@@ -22,7 +26,7 @@ use crate::profile::{Profile, ShotFeatures, classify, dominant};
 use crate::sampler::{Pick, plan_picks};
 use crate::shots::{Shot, detect_cuts, shots_from_cuts};
 use crate::timeline::{
-    FrameRef, SCHEMA_VERSION_ADAPTIVE, Segment, SegmentFeatures, Timeline, Window,
+    FrameRef, SCHEMA_VERSION_ADAPTIVE, Segment, SegmentFeatures, SpeakerInfo, Timeline, Window,
     assign_transcript, round3, split_shots,
 };
 use crate::transcribe::TranscriptSegment;
@@ -37,6 +41,8 @@ struct AudioOut {
     /// `None` bila video tanpa audio atau audionya hening total.
     pcm: Option<Vec<f32>>,
     spans: Vec<SpeechSpan>,
+    /// Giliran bicara (kosong bila diarisasi tidak diminta atau tidak ada ucapan).
+    turns: Vec<Turn>,
 }
 
 /// Hasil jalur visual.
@@ -56,7 +62,7 @@ pub(crate) fn run(
     remove_old_timeline(out_dir)?;
 
     let (audio, visual) = std::thread::scope(|scope| {
-        let audio = scope.spawn(|| audio_path(input, &info, engines));
+        let audio = scope.spawn(|| audio_path(input, &info, opts, engines));
         let visual = visual_path(input, &info, opts, engines.faces);
         let audio = audio
             .join()
@@ -185,6 +191,14 @@ pub(crate) fn run(
                     objects_motion: motion.objects,
                     frames,
                     transcript,
+                    speakers: if count_speakers(&audio.turns) >= 2 {
+                        speakers_in(&audio.turns, win.start_s, win.end_s)
+                            .into_iter()
+                            .map(speaker_id)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
                     on_screen_text,
                 }
             },
@@ -194,9 +208,18 @@ pub(crate) fn run(
     let mut media = media_section(input, &info)?;
     media.dominant_profile = dominant(&weighted);
     media.persistent_text = screen.persistent;
+    let speakers: Vec<SpeakerInfo> = speech_seconds(&audio.turns)
+        .into_iter()
+        .enumerate()
+        .map(|(i, speech_s)| SpeakerInfo {
+            id: speaker_id(i),
+            speech_s,
+        })
+        .collect();
     let timeline = Timeline {
         version: SCHEMA_VERSION_ADAPTIVE.to_string(),
         media,
+        speakers,
         segments,
     };
     write_timeline(out_dir, &timeline)?;
@@ -210,12 +233,18 @@ fn shot_index(shots: &[Shot], id: u32) -> usize {
     shots.iter().position(|s| s.id == id).unwrap_or(0)
 }
 
-fn audio_path(input: &Path, info: &MediaInfo, engines: &Engines) -> Result<AudioOut> {
+fn audio_path(
+    input: &Path,
+    info: &MediaInfo,
+    opts: &AnalyzeOptions,
+    engines: &Engines,
+) -> Result<AudioOut> {
     let none = |status| AudioOut {
         transcript: Vec::new(),
         status,
         pcm: None,
         spans: Vec::new(),
+        turns: Vec::new(),
     };
     if info.audio_tracks == 0 {
         return Ok(none(TranscriptStatus::NoAudio));
@@ -246,11 +275,22 @@ fn audio_path(input: &Path, info: &MediaInfo, engines: &Engines) -> Result<Audio
             (segs, TranscriptStatus::Done(n))
         }
     };
+    let turns = if opts.diarize {
+        let embedder: &dyn SpeakerEmbedder = engines.speaker.unwrap_or(&MfccEmbedder);
+        diarize(&pcm, &spans, embedder, opts.num_speakers)?
+    } else {
+        Vec::new()
+    };
+    let mut transcript = transcript;
+    if count_speakers(&turns) >= 2 {
+        label_transcript(&mut transcript, &turns);
+    }
     Ok(AudioOut {
         transcript,
         status,
         pcm: Some(pcm),
         spans,
+        turns,
     })
 }
 
