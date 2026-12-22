@@ -395,6 +395,9 @@ fn assemble(
 /// Bagian anggaran yang disisihkan untuk prompt dan jawaban.
 pub const BUDGET_RESERVE: f64 = 0.10;
 
+/// Frame `screen_recording` tidak dikecilkan di bawah sisi panjang ini.
+pub const SCREEN_MIN_SIDE: u32 = 1024;
+
 /// Frame dalam urutan timeline, dengan prioritas dan ukuran turunannya.
 struct FrameItem {
     t_s: f64,
@@ -411,11 +414,10 @@ fn frame_items(timeline: &Timeline) -> Vec<FrameItem> {
     for seg in &timeline.segments {
         let screen = seg.profile == Some(Profile::ScreenRecording);
         for f in &seg.frames {
-            let smaller = if screen {
-                None
-            } else {
-                next_tier(f.w.max(f.h)).map(|t| crate::frames::target_dims(f.w, f.h, t))
-            };
+            // Teks kecil di rekaman layar: paling kecil SCREEN_MIN_SIDE.
+            let smaller = next_tier(f.w.max(f.h))
+                .filter(|&t| !screen || t >= SCREEN_MIN_SIDE)
+                .map(|t| crate::frames::target_dims(f.w, f.h, t));
             items.push(FrameItem {
                 t_s: f.t_s,
                 priority: reason_priority(&f.reason),
@@ -487,7 +489,8 @@ pub fn phase1_equivalent_budget(timeline: &Timeline, opts: &PackOptions) -> u64 
 /// frame berprioritas tertinggi, teks Fase 3 (pembuka, catatan gerak dan
 /// pembicara per segmen, lalu teks layar tersebar merata), lalu frame
 /// menurut prioritas alasannya. Bila tidak semua frame muat, resolusi
-/// diturunkan satu tingkat sebelum frame dibuang, kecuali `screen_recording`.
+/// diturunkan satu tingkat sebelum frame dibuang; `screen_recording` paling kecil
+/// [`SCREEN_MIN_SIDE`].
 pub fn build_claude_request_budget(
     timeline: &Timeline,
     dir: &Path,
@@ -819,6 +822,20 @@ mod tests {
         assert_eq!(stats.images_downscaled, 0);
         assert_eq!(stats.images, 1);
         assert_eq!(image_dims(&body), vec![(768, 432)]);
+    }
+
+    #[test]
+    fn screen_recording_goes_down_to_1024_but_not_below() {
+        // Rekaman layar 1280 px yang satu frame aslinya saja melewati anggaran
+        // (terminal asli: anggaran setara Fase 1 lebih kecil dari satu frame 1280).
+        let dir = tempfile::tempdir().unwrap();
+        let tl = budget_timeline(dir.path(), 1280, 720, Profile::ScreenRecording);
+        let text = text_tokens(&tl, dir.path());
+        let budget = budget_for(text + estimate_image_tokens(1024, 576) + 50);
+        let (body, stats) =
+            build_claude_request_budget(&tl, dir.path(), &opts(100), budget).unwrap();
+        assert_eq!(stats.images, 1);
+        assert_eq!(image_dims(&body), vec![(1024, 576)]);
     }
 
     #[test]
