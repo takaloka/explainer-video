@@ -4,17 +4,34 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
-use vbridge_core::pack::{DEFAULT_MAX_IMAGES, PackOptions, build_claude_request};
-use vbridge_core::pipeline::{AnalyzeOptions, TranscriptStatus, analyze};
+use clap::{Parser, Subcommand, ValueEnum};
+use vbridge_core::faces::FaceDetector;
+use vbridge_core::pack::{
+    DEFAULT_MAX_IMAGES, PackOptions, build_claude_request, build_claude_request_budget,
+};
+use vbridge_core::pipeline::{AnalyzeOptions, Engines, TranscriptStatus, analyze_with};
 use vbridge_core::timeline::Timeline;
 use vbridge_core::transcribe::Transcriber;
+use vbridge_core::vad::VoiceDetector;
 
 #[derive(Parser)]
-#[command(name = "vbridge", version, about = "Bridge video ke token (Fase 1)")]
+#[command(
+    name = "vbridge",
+    version,
+    about = "Bridge video ke token (Fase 2: adaptif)"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+/// Cara memilih frame.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Sampler {
+    /// Profil per shot dan frame sesuai jenis isi (Fase 2).
+    Adaptive,
+    /// Satu frame di tengah tiap segmen (Fase 1).
+    Fixed,
 }
 
 #[derive(Subcommand)]
@@ -32,9 +49,24 @@ enum Command {
         /// Kode bahasa untuk Whisper, misalnya `id`. Kosong = deteksi otomatis.
         #[arg(long)]
         language: Option<String>,
-        /// Sisi panjang frame dalam piksel.
-        #[arg(long, default_value_t = vbridge_core::frames::DEFAULT_LONG_SIDE)]
-        long_side: u32,
+        /// Cara memilih frame.
+        #[arg(long, value_enum, default_value_t = Sampler::Adaptive)]
+        sampler: Sampler,
+        /// Sisi panjang frame dalam piksel. Tanpa ini: per profil (adaptive)
+        /// atau 768 (fixed).
+        #[arg(long)]
+        long_side: Option<u32>,
+        /// Model Silero VAD (`silero_vad.onnx`, butuh build --features onnx).
+        /// Tanpa ini dipakai VAD energi.
+        #[arg(long)]
+        vad_model: Option<PathBuf>,
+        /// Model wajah UltraFace (`version-RFB-320.onnx`, butuh build --features onnx).
+        #[arg(long)]
+        face_model: Option<PathBuf>,
+        /// Pustaka ONNX Runtime (libonnxruntime.so/.dylib/onnxruntime.dll).
+        /// Tanpa ini dipakai variabel lingkungan ORT_DYLIB_PATH.
+        #[arg(long)]
+        onnxruntime: Option<PathBuf>,
         /// Ambang scdet 0 sampai 100; makin kecil makin peka.
         #[arg(long, default_value_t = vbridge_core::shots::DEFAULT_THRESHOLD)]
         scene_threshold: f64,
@@ -61,6 +93,10 @@ enum Command {
         /// Nilai max_tokens di permintaan.
         #[arg(long, default_value_t = 4096)]
         max_tokens: u32,
+        /// Anggaran token total: teks dulu, lalu frame menurut prioritas;
+        /// resolusi diturunkan sebelum frame dibuang.
+        #[arg(long)]
+        budget: Option<u64>,
         /// File JSON keluaran.
         #[arg(short, long)]
         out: PathBuf,
@@ -91,6 +127,51 @@ fn load_transcriber(
     }
 }
 
+/// Detektor model ONNX yang diminta lewat opsi.
+type Detectors = (
+    Option<Box<dyn VoiceDetector>>,
+    Option<Box<dyn FaceDetector>>,
+);
+
+fn load_detectors(
+    vad_model: Option<&PathBuf>,
+    face_model: Option<&PathBuf>,
+    onnxruntime: Option<&PathBuf>,
+) -> Result<Detectors> {
+    if vad_model.is_none() && face_model.is_none() {
+        return Ok((None, None));
+    }
+    #[cfg(feature = "onnx")]
+    {
+        for m in [vad_model, face_model].into_iter().flatten() {
+            if !m.is_file() {
+                bail!("file model tidak ditemukan: {}", m.display());
+            }
+        }
+        vbridge_core::onnx::init_runtime(onnxruntime.map(|p| p.as_path()))
+            .context("gagal memuat ONNX Runtime")?;
+        let vad: Option<Box<dyn VoiceDetector>> = match vad_model {
+            Some(m) => Some(Box::new(vbridge_core::silero::SileroVad::new(m)?)),
+            None => None,
+        };
+        let faces: Option<Box<dyn FaceDetector>> = match face_model {
+            Some(m) => Some(Box::new(vbridge_core::faces::UltraFace::new(m)?)),
+            None => None,
+        };
+        Ok((vad, faces))
+    }
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = onnxruntime;
+        let m = vad_model.or(face_model).expect("salah satu ada");
+        bail!(
+            "model {} diberikan, tetapi vbridge dibangun tanpa ONNX. \
+             Bangun ulang dengan: cargo build --release --features onnx",
+            m.display()
+        )
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Analyze {
@@ -98,22 +179,41 @@ fn run(cli: Cli) -> Result<()> {
             out,
             whisper_model,
             language,
+            sampler,
             long_side,
+            vad_model,
+            face_model,
+            onnxruntime,
             scene_threshold,
             max_segment,
         } => {
-            // Cek video dulu, supaya model Whisper yang besar tidak dimuat percuma.
+            // Cek video dulu, supaya model yang besar tidak dimuat percuma.
             if !video.is_file() {
                 bail!("file video tidak ditemukan: {}", video.display());
             }
+            let adaptive = sampler == Sampler::Adaptive;
+            if !adaptive && (vad_model.is_some() || face_model.is_some()) {
+                bail!("--vad-model dan --face-model hanya dipakai dengan --sampler adaptive");
+            }
             let transcriber = load_transcriber(whisper_model.as_ref(), language.as_deref())?;
+            let (vad, faces) = load_detectors(
+                vad_model.as_ref(),
+                face_model.as_ref(),
+                onnxruntime.as_ref(),
+            )?;
             let opts = AnalyzeOptions {
-                long_side,
+                long_side: long_side.unwrap_or(vbridge_core::frames::DEFAULT_LONG_SIDE),
                 scene_threshold,
                 max_segment_s: max_segment,
-                ..AnalyzeOptions::default()
+                adaptive,
+                fixed_long_side: long_side.is_some(),
             };
-            let a = analyze(&video, &out, &opts, transcriber.as_deref())
+            let engines = Engines {
+                transcriber: transcriber.as_deref(),
+                vad: vad.as_deref(),
+                faces: faces.as_deref(),
+            };
+            let a = analyze_with(&video, &out, &opts, &engines)
                 .with_context(|| format!("gagal menganalisis {}", video.display()))?;
             let status = match a.transcript {
                 TranscriptStatus::NotRequested => {
@@ -124,8 +224,22 @@ fn run(cli: Cli) -> Result<()> {
                 TranscriptStatus::NoSpeech => "tidak ada ucapan, Whisper dilewati".to_string(),
                 TranscriptStatus::Done(n) => format!("{n} potongan ucapan"),
             };
+            let profile = a
+                .timeline
+                .media
+                .dominant_profile
+                .map(|p| {
+                    format!(
+                        ", profil dominan {}",
+                        serde_json::to_value(p)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                            .unwrap_or_default()
+                    )
+                })
+                .unwrap_or_default();
             println!(
-                "{} segmen, {} frame, {status}. Hasil: {}",
+                "{} segmen, {} frame{profile}, {status}. Hasil: {}",
                 a.timeline.segments.len(),
                 a.timeline
                     .segments
@@ -141,6 +255,7 @@ fn run(cli: Cli) -> Result<()> {
             prompt,
             max_images,
             max_tokens,
+            budget,
             out,
         } => {
             let path = dir.join("timeline.json");
@@ -161,16 +276,30 @@ fn run(cli: Cli) -> Result<()> {
                 max_tokens,
                 max_images,
             };
-            let (body, stats) = build_claude_request(&timeline, &dir, &opts)?;
+            let (body, stats) = match budget {
+                Some(b) => build_claude_request_budget(&timeline, &dir, &opts, b)?,
+                None => build_claude_request(&timeline, &dir, &opts)?,
+            };
             let bytes = serde_json::to_vec(&body)?;
             std::fs::write(&out, &bytes)
                 .with_context(|| format!("gagal menulis {}", out.display()))?;
+            let budget_note = stats
+                .budget_tokens
+                .map(|b| {
+                    format!(
+                        ", anggaran {b} token, {} gambar dikecilkan",
+                        stats.images_downscaled
+                    )
+                })
+                .unwrap_or_default();
             println!(
-                "{} gambar ({} dibuang), perkiraan token: gambar {}, teks {}. Ukuran {:.1} MB: {}",
+                "{} gambar ({} dibuang{budget_note}), perkiraan token: gambar {}, teks {}, \
+                 {:.0} token per menit video. Ukuran {:.1} MB: {}",
                 stats.images,
                 stats.images_dropped,
                 stats.image_tokens_est,
                 stats.text_tokens_est,
+                stats.tokens_per_min,
                 bytes.len() as f64 / 1_000_000.0,
                 out.display()
             );

@@ -44,10 +44,12 @@ pub const SCREEN_MAX_MOTION: f32 = 0.006;
 pub const TEXT_MIN: f32 = 0.06;
 pub const TEXT_MAX: f32 = 0.35;
 /// Talking head: rasio bicara minimal, gerak maksimal, luas wajah minimal,
-/// dan panjang shot minimal bila wajah tidak diketahui.
+/// dan panjang shot minimal bila wajah tidak diketahui. Luas 0,015: wajah
+/// bingkai kepala dan bahu sekitar 0,02 sampai 0,07 frame, wajah webcam kecil
+/// di pojok rekaman layar sekitar 0,005.
 pub const TALK_MIN_SPEECH: f32 = 0.6;
 pub const TALK_MAX_MOTION: f32 = 0.03;
-pub const TALK_MIN_FACE_AREA: f32 = 0.04;
+pub const TALK_MIN_FACE_AREA: f32 = 0.015;
 pub const TALK_MIN_SHOT_S: f64 = 8.0;
 /// Motion graphics: porsi frame berubah minimal.
 pub const MG_MIN_CHANGE: f32 = 0.5;
@@ -68,10 +70,18 @@ pub struct ShotFeatures {
 }
 
 /// Tentukan profil satu shot dengan aturan berurutan dokumen arsitektur.
+///
+/// Satu tambahan dari dokumen: shot dengan wajah besar tidak pernah dianggap
+/// rekaman layar, karena kepadatan tepi (pengganti OCR) juga tinggi pada foto detail.
 pub fn classify(f: &ShotFeatures) -> Profile {
     let v = &f.visual;
     let texty = (TEXT_MIN..=TEXT_MAX).contains(&v.text_density);
-    let screen = v.motion < SCREEN_MAX_MOTION && texty;
+    // Kepadatan tepi juga tinggi pada foto yang detail; satu wajah besar
+    // berarti bukan rekaman layar (wajah webcam kecil tetap boleh).
+    let large_face = f
+        .faces
+        .is_some_and(|fs| fs.faces >= 1 && fs.largest_area >= TALK_MIN_FACE_AREA);
+    let screen = v.motion < SCREEN_MAX_MOTION && texty && !large_face;
     let graphics = texty && v.change_rate >= MG_MIN_CHANGE;
     let action = v.motion >= ACTION_MIN_MOTION;
     let visual_rule = if screen {
@@ -189,6 +199,22 @@ mod tests {
     }
 
     #[test]
+    fn still_detailed_shot_with_one_large_speaking_face_is_talking_head() {
+        // Foto wajah yang detail: kepadatan tepi tinggi dan gerak nol, tetapi
+        // ada satu wajah besar yang berbicara. Bukan rekaman layar.
+        let mut f = with_audio(feat(0.0, 0.0, 0.11), 0.75, -20.0);
+        f.faces = one_face(0.08);
+        assert_eq!(classify(&f), Profile::TalkingHead);
+    }
+
+    #[test]
+    fn screen_with_small_webcam_face_is_still_screen_recording() {
+        let mut f = with_audio(feat(0.002, 0.0, 0.15), 0.8, -20.0);
+        f.faces = one_face(0.01);
+        assert_eq!(classify(&f), Profile::ScreenRecording);
+    }
+
+    #[test]
     fn two_faces_is_not_talking_head() {
         let mut f = with_audio(feat(0.01, 0.0, 0.02), 0.9, -20.0);
         f.faces = Some(FaceStats {
@@ -196,6 +222,14 @@ mod tests {
             largest_area: 0.1,
         });
         assert_eq!(classify(&f), Profile::Cinematic);
+    }
+
+    #[test]
+    fn head_and_shoulders_face_is_large_enough() {
+        // Wajah ~10% lebar × 21% tinggi frame 16:9 (bingkai kepala dan bahu).
+        let mut f = with_audio(feat(0.01, 0.0, 0.02), 0.9, -20.0);
+        f.faces = one_face(0.021);
+        assert_eq!(classify(&f), Profile::TalkingHead);
     }
 
     #[test]

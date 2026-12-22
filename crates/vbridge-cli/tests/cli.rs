@@ -131,3 +131,124 @@ fn whisper_model_path_must_exist() {
     let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
     assert!(stderr.contains("/x/ggml-base.bin"), "{stderr}");
 }
+
+fn timeline(dir: &std::path::Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(dir.join("timeline.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn adaptive_is_the_default_and_budget_pack_reports_tokens() {
+    let out = tempfile::tempdir().unwrap();
+    let a = vbridge()
+        .arg("analyze")
+        .arg(fixture("pan.mp4"))
+        .arg("-o")
+        .arg(out.path())
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&a.get_output().stdout).to_string();
+    assert!(stdout.contains("profil dominan action"), "{stdout}");
+    let tl = timeline(out.path());
+    assert_eq!(tl["version"], "0.2");
+    assert_eq!(tl["segments"][0]["profile"], "action");
+
+    let payload = out.path().join("payload.json");
+    let p = vbridge()
+        .arg("pack")
+        .arg(out.path())
+        .args(["--model", "model-uji", "--budget", "1500", "-o"])
+        .arg(&payload)
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&p.get_output().stdout).to_string();
+    assert!(stdout.contains("anggaran 1500"), "{stdout}");
+    assert!(stdout.contains("token per menit"), "{stdout}");
+    assert!(payload.is_file());
+}
+
+#[test]
+fn fixed_sampler_matches_phase1() {
+    let out = tempfile::tempdir().unwrap();
+    vbridge()
+        .arg("analyze")
+        .arg(fixture("three_scenes.mp4"))
+        .arg("-o")
+        .arg(out.path())
+        .args(["--sampler", "fixed"])
+        .assert()
+        .success();
+    let tl = timeline(out.path());
+    assert_eq!(tl["version"], "0.1");
+    assert_eq!(tl["segments"][0]["frames"][0]["path"], "frames/000000.jpg");
+    assert_eq!(tl["segments"][0]["frames"][0]["w"], 320);
+}
+
+#[test]
+fn budget_too_small_explains_the_minimum() {
+    let out = tempfile::tempdir().unwrap();
+    vbridge()
+        .arg("analyze")
+        .arg(fixture("three_scenes.mp4"))
+        .arg("-o")
+        .arg(out.path())
+        .assert()
+        .success();
+    let p = vbridge()
+        .arg("pack")
+        .arg(out.path())
+        .args(["--model", "m", "--budget", "5", "-o"])
+        .arg(out.path().join("p.json"))
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&p.get_output().stderr).to_string();
+    assert!(stderr.contains("terlalu kecil"), "{stderr}");
+}
+
+#[cfg(not(feature = "onnx"))]
+#[test]
+fn onnx_models_without_feature_say_how_to_build() {
+    for flag in ["--vad-model", "--face-model"] {
+        let out = tempfile::tempdir().unwrap();
+        let a = vbridge()
+            .arg("analyze")
+            .arg(fixture("three_scenes.mp4"))
+            .arg("-o")
+            .arg(out.path())
+            .args([flag, "/x/model.onnx"])
+            .assert()
+            .failure();
+        let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
+        assert!(stderr.contains("--features onnx"), "{flag}: {stderr}");
+    }
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+fn onnx_model_path_must_exist() {
+    let out = tempfile::tempdir().unwrap();
+    let a = vbridge()
+        .arg("analyze")
+        .arg(fixture("three_scenes.mp4"))
+        .arg("-o")
+        .arg(out.path())
+        .args(["--face-model", "/x/wajah.onnx"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
+    assert!(stderr.contains("/x/wajah.onnx"), "{stderr}");
+}
+
+#[test]
+fn detectors_need_adaptive_sampler() {
+    let out = tempfile::tempdir().unwrap();
+    let a = vbridge()
+        .arg("analyze")
+        .arg(fixture("three_scenes.mp4"))
+        .arg("-o")
+        .arg(out.path())
+        .args(["--sampler", "fixed", "--face-model", "/x/wajah.onnx"])
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&a.get_output().stderr).to_string();
+    assert!(stderr.contains("--sampler adaptive"), "{stderr}");
+}
