@@ -1,5 +1,6 @@
 //! Cache per modul (Fase 4) dari ujung ke ujung.
 
+#[macro_use]
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -100,6 +101,7 @@ fn json(a: &Analysis) -> serde_json::Value {
 
 #[test]
 fn second_analysis_reads_everything_from_cache_and_is_identical() {
+    skip_without_fixtures!("speech.mp4");
     let dir = tempfile::tempdir().unwrap();
     let cache = Cache::open(dir.path()).unwrap();
     let t = Counting::new(Some("counting:1"));

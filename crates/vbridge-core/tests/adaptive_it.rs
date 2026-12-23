@@ -1,5 +1,6 @@
 //! Mode adaptive (Fase 2) dari ujung ke ujung.
 
+#[macro_use]
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -110,6 +111,7 @@ fn adaptive_three_scenes_are_music_with_one_frame_each() {
 
 #[test]
 fn text_page_is_screen_recording_with_frames_at_each_change() {
+    skip_without_fixtures!("text_page.mp4");
     let (a, _out) = run("text_page.mp4", &Engines::default());
     let tl = &a.timeline;
     assert!(
@@ -156,6 +158,7 @@ fn pan_is_action_with_a_frame_every_second() {
 
 #[test]
 fn talking_head_needs_one_large_face() {
+    skip_without_fixtures!("speech.mp4");
     let one = Faces(1);
     let (a, _o) = run(
         "speech.mp4",
@@ -226,6 +229,7 @@ impl VoiceDetector for Deaf {
 
 #[test]
 fn model_vad_without_speech_skips_whisper() {
+    skip_without_fixtures!("speech.mp4");
     let t = Counting(AtomicUsize::new(0));
     let engines = Engines {
         transcriber: Some(&t),
@@ -239,6 +243,7 @@ fn model_vad_without_speech_skips_whisper() {
 
 #[test]
 fn energy_vad_alone_never_skips_whisper() {
+    skip_without_fixtures!("speech.mp4");
     // VAD energi bisa keliru pada ucapan di atas musik, jadi Whisper tetap jalan.
     let t = Counting(AtomicUsize::new(0));
     let engines = Engines {
@@ -397,6 +402,7 @@ impl vbridge_core::ocr::TextReader for FakeOcr {
 
 #[test]
 fn ocr_text_is_deduplicated_and_scaled_to_video_pixels() {
+    skip_without_fixtures!("promo.mp4");
     let ocr = FakeOcr {
         calls: Default::default(),
     };
@@ -444,6 +450,7 @@ impl vbridge_core::ocr::TextReader for TitleOcr {
 
 #[test]
 fn stacked_title_lines_are_read_as_one_line() {
+    skip_without_fixtures!("promo.mp4");
     let (a, _o) = run(
         "promo.mp4",
         &Engines {
@@ -481,6 +488,7 @@ fn flat_frames_are_not_read() {
 
 #[test]
 fn no_reader_means_no_on_screen_text() {
+    skip_without_fixtures!("promo.mp4");
     let (a, _o) = run("promo.mp4", &Engines::default());
     assert!(
         a.timeline
@@ -522,6 +530,7 @@ fn diarizing() -> AnalyzeOptions {
 
 #[test]
 fn diarize_labels_two_voices() {
+    skip_without_fixtures!("two_voices.mp4");
     let a = run_with(
         "two_voices.mp4",
         &diarizing(),
@@ -534,7 +543,9 @@ fn diarize_labels_two_voices() {
     let ids: Vec<&str> = tl.speakers.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, vec!["S1", "S2"]);
     for s in &tl.speakers {
-        assert!((4.0..=6.5).contains(&s.speech_s), "{s:?}");
+        // Suara flite sedikit berbeda antar-build FFmpeg: di Windows satu
+        // pembicara terhitung 3,9 s, di Linux di atas 4 s.
+        assert!((3.5..=6.5).contains(&s.speech_s), "{s:?}");
     }
     let labels: Vec<Option<&str>> = tl
         .segments
@@ -549,6 +560,7 @@ fn diarize_labels_two_voices() {
 
 #[test]
 fn one_voice_gets_no_labels() {
+    skip_without_fixtures!("one_voice.mp4");
     let a = run_with(
         "one_voice.mp4",
         &diarizing(),
@@ -570,6 +582,7 @@ fn one_voice_gets_no_labels() {
 
 #[test]
 fn diarize_is_off_by_default() {
+    skip_without_fixtures!("two_voices.mp4");
     let a = run_with("two_voices.mp4", &adaptive(), &Engines::default());
     assert!(a.timeline.speakers.is_empty());
     assert!(a.timeline.segments.iter().all(|s| s.speakers.is_empty()));
@@ -577,6 +590,7 @@ fn diarize_is_off_by_default() {
 
 #[test]
 fn zero_speakers_is_rejected() {
+    skip_without_fixtures!("two_voices.mp4");
     let out = tempfile::tempdir().unwrap();
     let err = analyze_with(
         &fixture("two_voices.mp4"),
@@ -593,6 +607,7 @@ fn zero_speakers_is_rejected() {
 
 #[test]
 fn motion_graphics_has_no_camera_sentence() {
+    skip_without_fixtures!("promo.mp4");
     // Teks promo yang bergerak bukan gerak kamera.
     let (a, _o) = run("promo.mp4", &Engines::default());
     assert_eq!(profiles(&a.timeline), vec![Profile::MotionGraphics]);

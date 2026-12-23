@@ -1,3 +1,4 @@
+#[macro_use]
 mod common;
 
 use common::fixture;
@@ -11,6 +12,7 @@ fn spans_of(name: &str) -> Vec<vbridge_core::vad::SpeechSpan> {
 
 #[test]
 fn energy_vad_finds_flite_speech() {
+    skip_without_fixtures!("speech.mp4");
     let spans = spans_of("speech.mp4");
     assert!(speech_ratio(&spans, 0.0, 0.9) < 0.05, "{spans:?}");
     assert!(speech_ratio(&spans, 1.0, 9.0) >= 0.6, "{spans:?}");

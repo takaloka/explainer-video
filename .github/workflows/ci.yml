@@ -1,5 +1,4 @@
 # Uji dan build vbridge di Linux, macOS dan Windows.
-# Belum pernah dijalankan: repositori ini belum punya remote GitHub.
 name: ci
 
 on:
@@ -32,10 +31,12 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --features vbridge-cli/onnx,vbridge-cli/ocr -- -D warnings
-      # Beberapa video uji dibuat dengan filter flite (suara sintetis); build
-      # FFmpeg tanpa flite membuat tes itu gagal saat menyiapkan video.
+      # Video uji yang butuh flite (suara sintetis) atau font untuk drawtext
+      # dilewati bila FFmpeg di runner tidak punya (Homebrew tanpa flite, Windows
+      # tanpa font Sans); tes lain tetap jalan.
       - name: Tes
-        run: cargo test --workspace
+        # --no-fail-fast: tampilkan semua tes yang gagal, bukan berhenti di file tes pertama.
+        run: cargo test --workspace --no-fail-fast
       - name: Build rilis (ONNX dan OCR, tanpa Whisper)
         run: cargo build --release -p vbridge-cli --features onnx,ocr
       - uses: actions/upload-artifact@v4

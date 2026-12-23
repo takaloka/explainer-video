@@ -5,6 +5,7 @@
 //! `VBRIDGE_SPEAKER_MODEL` (`wespeaker_en_voxceleb_CAM++.onnx`).
 #![cfg(feature = "onnx")]
 
+#[macro_use]
 mod common;
 
 use std::path::PathBuf;
@@ -56,6 +57,7 @@ fn missing_runtime_library_is_an_error_not_a_panic() {
 
 #[test]
 fn silero_finds_flite_speech() {
+    skip_without_fixtures!("speech.mp4");
     let (Some(()), Some(model)) = (runtime(), env_path("VBRIDGE_SILERO_MODEL")) else {
         return;
     };
@@ -172,6 +174,7 @@ fn cam_turns(name: &str) -> Vec<vbridge_core::diarize::Turn> {
 
 #[test]
 fn cam_separates_two_male_voices_and_keeps_one_voice_whole() {
+    skip_without_fixtures!("one_voice.mp4", "two_male_voices.mp4");
     use vbridge_core::diarize::count_speakers;
     let (Some(()), Some(_)) = (runtime(), env_path("VBRIDGE_SPEAKER_MODEL")) else {
         return;
@@ -184,6 +187,7 @@ fn cam_separates_two_male_voices_and_keeps_one_voice_whole() {
 
 #[test]
 fn gpu_device_without_gpu_runtime_falls_back_to_cpu_with_the_same_spans() {
+    skip_without_fixtures!("speech.mp4");
     use vbridge_core::gpu::OnnxDevice;
     let (Some(()), Some(model)) = (runtime(), env_path("VBRIDGE_SILERO_MODEL")) else {
         return;

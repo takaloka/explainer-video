@@ -3,6 +3,7 @@
 //! kosong (model `text-detection.onnx` dan `text-recognition.onnx` ocrs).
 #![cfg(feature = "ocr")]
 
+#[macro_use]
 mod common;
 
 use std::path::PathBuf;
@@ -80,6 +81,7 @@ fn reads_lower_third() {
 
 #[test]
 fn pipeline_reads_lower_third_video() {
+    skip_without_fixtures!("lower_third.mp4");
     let (Some(det), Some(rec)) = (env_path("VBRIDGE_OCR_DET"), env_path("VBRIDGE_OCR_REC")) else {
         return;
     };

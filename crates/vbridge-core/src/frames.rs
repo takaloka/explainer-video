@@ -65,7 +65,11 @@ fn grab(path: &Path, stream: usize, t_s: f64, dims: (u32, u32), out: &Path) -> R
     // frame sesuai metadata rotasi sebelum filter scale.
     let t = format!("{t_s:.3}");
     // setsar=1: piksel keluaran persegi; ukuran tampilan sudah dihitung dari SAR.
-    let scale = format!("scale={}:{},setsar=1", dims.0, dims.1);
+    // format=yuvj420p: rentang penuh yang diminta JPEG. Tanpa ini FFmpeg 8 ke
+    // atas gagal membuka encoder bila seek melewati frame terakhir (tidak ada
+    // frame yang menentukan formatnya), sehingga mundur di extract_frame tidak
+    // pernah dicoba. Warna hasilnya sama dengan FFmpeg 6.
+    let scale = format!("scale={}:{},setsar=1,format=yuvj420p", dims.0, dims.1);
     let input = crate::cmd::input(path);
     let map = format!("0:{stream}");
     let a = |s: &'static str| -> &OsStr { s.as_ref() };

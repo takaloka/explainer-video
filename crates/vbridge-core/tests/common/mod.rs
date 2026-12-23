@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -459,4 +459,86 @@ fn fixture_unlocked(name: &str) -> PathBuf {
     ffmpeg(&args);
     std::fs::rename(&tmp, &out).unwrap();
     out
+}
+
+/// Kemampuan FFmpeg yang dibutuhkan sebagian video uji: suara sintetis
+/// (filter `flite`) dan font untuk `drawtext`. Build FFmpeg Homebrew tidak
+/// punya `flite`, dan FFmpeg di Windows sering tidak menemukan font `Sans`.
+fn needs(name: &str) -> Vec<&'static str> {
+    if matches!(name, "rotated.mp4" | "offset.ts" | "live.webm") {
+        return Vec::new(); // turunan three_scenes.mp4 atau no_audio.mp4
+    }
+    let r = recipe(name);
+    let mut caps = Vec::new();
+    if r.iter().any(|a| a.contains("flite")) {
+        caps.push("flite");
+    }
+    if r.iter().any(|a| a.contains("drawtext")) {
+        caps.push("drawtext");
+    }
+    caps
+}
+
+fn has_flite() -> bool {
+    static FLITE: OnceLock<bool> = OnceLock::new();
+    *FLITE.get_or_init(|| {
+        Command::new("ffmpeg")
+            .args(["-hide_banner", "-filters"])
+            .output()
+            .is_ok_and(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|l| l.split_whitespace().nth(1) == Some("flite"))
+            })
+    })
+}
+
+fn has_drawtext_font() -> bool {
+    static FONT: OnceLock<bool> = OnceLock::new();
+    *FONT.get_or_init(|| {
+        Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("color=size=64x64:duration=0.04,drawtext=font=Sans:text=a")
+            .args(["-frames:v", "1", "-f", "null", "-"])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+/// `true` (dan pesan di stderr) bila FFmpeg di mesin ini tidak bisa membuat
+/// salah satu video uji `names`; tes memanggil ini lewat
+/// `skip_without_fixtures!` lalu berhenti tanpa gagal.
+pub fn missing_capability(names: &[&str]) -> bool {
+    for name in names {
+        for cap in needs(name) {
+            let ok = match cap {
+                "flite" => has_flite(),
+                _ => has_drawtext_font(),
+            };
+            if !ok {
+                let what = if cap == "flite" {
+                    "filter flite (suara sintetis)"
+                } else {
+                    "font Sans untuk drawtext"
+                };
+                eprintln!(
+                    "dilewati: FFmpeg di mesin ini tidak punya {what} untuk video uji {name}"
+                );
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Lewati tes ini (keluar lebih awal, dihitung lolos) bila FFmpeg tidak bisa
+/// membuat salah satu video uji yang disebut.
+#[allow(unused_macros)]
+macro_rules! skip_without_fixtures {
+    ($($name:expr),+ $(,)?) => {
+        if crate::common::missing_capability(&[$($name),+]) {
+            return;
+        }
+    };
 }

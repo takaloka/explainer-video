@@ -1,3 +1,4 @@
+#[macro_use]
 mod common;
 
 use common::fixture;
@@ -38,6 +39,7 @@ fn pan_has_high_motion() {
 
 #[test]
 fn text_page_is_still_and_dense() {
+    skip_without_fixtures!("text_page.mp4");
     let (s, _) = stats("text_page.mp4");
     let v = shot_visual(&s, 0.5, 2.9);
     assert!(v.motion < 0.006, "{v:?}");
@@ -53,6 +55,7 @@ fn text_page_is_still_and_dense() {
 
 #[test]
 fn promo_changes_often() {
+    skip_without_fixtures!("promo.mp4");
     let (s, d) = stats("promo.mp4");
     let v = shot_visual(&s, 0.0, d);
     assert!(v.change_rate >= 0.5, "{v:?}");
@@ -61,6 +64,7 @@ fn promo_changes_often() {
 
 #[test]
 fn still_color_has_no_motion_or_edges() {
+    skip_without_fixtures!("speech.mp4");
     let (s, d) = stats("speech.mp4");
     let v = shot_visual(&s, 0.0, d);
     assert_eq!(v.motion, 0.0, "{v:?}");

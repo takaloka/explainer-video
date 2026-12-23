@@ -5,7 +5,7 @@ Halaman ini berisi detail lengkap: syarat dan model, semua opsi, cara kerja angg
 ## Syarat
 
 - Rust 1.88 atau lebih baru (dikembangkan dengan 1.97).
-- FFmpeg dan ffprobe di `PATH` (diuji dengan FFmpeg 6.1).
+- FFmpeg dan ffprobe di `PATH` (diuji dengan FFmpeg 6.1; tes juga lolos dengan FFmpeg 9).
 - Hanya untuk transkripsi: CMake dan compiler C/C++ (whisper.cpp dibangun otomatis oleh crate `whisper-rs`), plus file model Whisper format ggml, misalnya `ggml-base.bin` atau `ggml-small.bin` dari `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin` (unduhannya dialihkan ke CDN Hugging Face `*.hf.co`; diuji dengan `ggml-small.bin` sha256 `1be3a9b2…87b` dan `ggml-base.bin` sha256 `60ed5bc3…efe`). Pakai model multibahasa (tanpa `.en`) untuk bahasa Indonesia; `ggml-large-v3-turbo-q5_0.bin` (574 MB, sha256 diawali `394221709cd5ad1f`) lebih akurat untuk bahasa Indonesia daripada `ggml-small.bin`, sekitar 30 s untuk video 21 s di CPU 4 inti. File model diunduh terpisah dan tidak ikut di repositori.
 - Hanya untuk OCR PP-OCR (fitur `onnx`): ONNX Runtime seperti di bawah, plus `ch_PP-OCRv3_det_infer.onnx` dan `ch_PP-OCRv3_rec_infer.onnx`. Keduanya konversi ONNX dari PaddleOCR (Apache-2.0) oleh RapidAI, diambil dari paket PyPI `rapidocr_onnxruntime` (folder `rapidocr_onnxruntime/models/` di dalam wheel). Kamus huruf dibaca dari metadata model.
 - Hanya untuk OCR ocrs (fitur `ocr`): Rust 1.94 atau lebih baru (syarat crate `rten`), plus file model ocrs `text-detection.onnx` dan `text-recognition.onnx` dari bucket ocrs-models (`https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx`, lalu `text-recognition.onnx`). Tidak butuh pustaka native. ocrs hanya membaca huruf Latin.
@@ -303,7 +303,7 @@ Model dimuat sekali saat server mulai. Job dianalisis satu per satu di latar bel
 - Build tanpa Whisper (`--features onnx,ocr`) ditautkan menjadi `vbridge.exe` dari Linux dengan `cargo zigbuild --target x86_64-pc-windows-gnu`; semua tes dan contoh juga terkompilasi untuk Windows. Belum dijalankan di Windows sungguhan.
 - TLS untuk `send`/`ask` memakai rustls dengan ring, bukan aws-lc-rs yang di Windows butuh CMake dan NASM.
 - FFmpeg dan ffprobe harus ada di `PATH` (misalnya `winget install Gyan.FFmpeg` atau `choco install ffmpeg-full`). ONNX Runtime: `onnxruntime.dll` lewat `--onnxruntime` atau `ORT_DYLIB_PATH`. Whisper di Windows butuh CMake dan Visual Studio Build Tools (lihat BUILDING.md whisper-rs).
-- `.github/workflows/ci.yml` menguji Linux, macOS dan Windows (fmt, clippy, tes, build rilis) dan menyimpan binernya. Workflow ini jalan setiap kali ada push ke GitHub. Sebagian video uji butuh filter `flite`, yang tidak ada di semua build FFmpeg.
+- `.github/workflows/ci.yml` menguji Linux, macOS dan Windows (fmt, clippy, tes, build rilis) dan menyimpan binernya. Workflow ini jalan setiap kali ada push ke GitHub. Sebagian video uji butuh filter `flite` atau font untuk `drawtext`; bila FFmpeg tidak punya, tes yang memakainya dilewati dengan pesan `dilewati: ...`.
 
 ### Gerbang 4: video 1 jam
 

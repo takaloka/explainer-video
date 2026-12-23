@@ -1,4 +1,5 @@
 #[path = "../../vbridge-core/tests/common/mod.rs"]
+#[macro_use]
 mod common;
 
 use assert_cmd::Command;
@@ -429,6 +430,7 @@ fn ocr_model_path_must_exist() {
 #[cfg(feature = "ocr")]
 #[test]
 fn ocr_reads_screen_text_end_to_end() {
+    skip_without_fixtures!("lower_third.mp4");
     let (Some(det), Some(rec)) = (
         std::env::var_os("VBRIDGE_OCR_DET"),
         std::env::var_os("VBRIDGE_OCR_REC"),
@@ -462,6 +464,7 @@ fn ocr_reads_screen_text_end_to_end() {
 
 #[test]
 fn diarize_flag_finds_two_speakers() {
+    skip_without_fixtures!("two_voices.mp4");
     let out = tempfile::tempdir().unwrap();
     let a = vbridge()
         .arg("analyze")

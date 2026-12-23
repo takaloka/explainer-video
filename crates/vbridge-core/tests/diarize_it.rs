@@ -1,5 +1,6 @@
 //! Pembeda pembicara pada suara sintetis flite (tanpa model).
 
+#[macro_use]
 mod common;
 
 use common::fixture;
@@ -38,6 +39,7 @@ pub fn alternating_accuracy(turns: &[Turn]) -> f64 {
 
 #[test]
 fn two_flite_voices_are_two_speakers() {
+    skip_without_fixtures!("two_voices.mp4");
     let turns = turns_of("two_voices.mp4", None);
     assert_eq!(count_speakers(&turns), 2, "{turns:?}");
     let acc = alternating_accuracy(&turns);
@@ -46,6 +48,7 @@ fn two_flite_voices_are_two_speakers() {
 
 #[test]
 fn single_voice_is_one_speaker() {
+    skip_without_fixtures!("one_voice.mp4");
     let turns = turns_of("one_voice.mp4", None);
     assert!(!turns.is_empty());
     assert_eq!(count_speakers(&turns), 1, "{turns:?}");
@@ -53,6 +56,7 @@ fn single_voice_is_one_speaker() {
 
 #[test]
 fn num_speakers_splits_two_male_voices() {
+    skip_without_fixtures!("two_male_voices.mp4");
     let turns = turns_of("two_male_voices.mp4", Some(2));
     assert_eq!(count_speakers(&turns), 2, "{turns:?}");
     let acc = alternating_accuracy(&turns);

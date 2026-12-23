@@ -1,3 +1,4 @@
+#[macro_use]
 mod common;
 
 use common::fixture;
@@ -38,6 +39,7 @@ fn probes_transport_stream_start_time() {
 
 #[test]
 fn probes_variable_frame_rate() {
+    skip_without_fixtures!("vfr.mkv");
     let m = probe(&fixture("vfr.mkv")).unwrap();
     assert!(m.vfr, "{m:?}");
 }
